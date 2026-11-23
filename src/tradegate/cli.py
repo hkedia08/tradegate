@@ -1,0 +1,111 @@
+"""Command-line interface for TradeGate (`tradegate verify-audit`, `tradegate demo`, `tradegate mcp`)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections.abc import Sequence
+from decimal import Decimal
+from pathlib import Path
+
+from tradegate.demo import run_demo
+from tradegate.mcp_server import run_mcp_stdio
+from tradegate.risk.audit import verify_audit_log
+
+
+def _cmd_verify_audit(args: argparse.Namespace) -> int:
+    result = verify_audit_log(args.path)
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "ok": result.ok,
+                    "path": str(Path(args.path)),
+                    "records": result.records,
+                    "latest_hash": result.latest_hash,
+                    "problems": list(result.problems),
+                },
+                indent=2,
+            )
+        )
+    elif result.ok:
+        print(f"OK: {result.records} audit record(s) verified (tail={result.latest_hash[:16]}...)")
+    else:
+        print(f"FAILED: audit verification failed for {args.path} ({len(result.problems)} problem(s))", file=sys.stderr)
+        for problem in result.problems:
+            print(f"  - {problem}", file=sys.stderr)
+    return 0 if result.ok else 1
+
+
+def _cmd_demo(args: argparse.Namespace) -> int:
+    report = run_demo(keep_dir=Path(args.keep_dir) if args.keep_dir else None)
+    if args.json:
+        print(json.dumps(report, indent=2))
+        return 0
+    print("TradeGate Execution Firewall - Reproducible Local Demo")
+    print("=" * 68)
+    for idx, item in enumerate(report["scenarios"], start=1):
+        short_hash = item["audit_hash"][:12] if item["audit_hash"] else "none"
+        print(f"[{idx}] {item['name']} -> {item['outcome']} ({item['latency_ms']:.3f} ms, hash={short_hash})")
+        print(f"    {item['detail']}")
+    lat = report["latency_ms"]
+    print("-" * 68)
+    print(
+        f"Measured wall-clock latency ({lat['count']} scenarios): "
+        f"median={lat['median']:.3f} ms | p95={lat['p95']:.3f} ms | max={lat['max']:.3f} ms"
+    )
+    if report["work_dir"]:
+        print(f"Artifacts kept in: {report['work_dir']}")
+    return 0
+
+
+def _cmd_mcp(args: argparse.Namespace) -> int:
+    run_mcp_stdio(
+        config_path=args.config,
+        state_dir=args.state_dir,
+        broker_kind=args.broker,
+        initial_cash=Decimal(args.initial_cash) if args.initial_cash is not None else None,
+    )
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="tradegate",
+        description="Deterministic pre-trade execution firewall, hash-chained audit verifier, and MCP server.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_verify = sub.add_parser("verify-audit", help="Verify SHA-256 hash-chain integrity of an audit.jsonl file.")
+    p_verify.add_argument("path", help="Path to audit.jsonl")
+    p_verify.add_argument("--json", action="store_true", help="Output verification result as JSON.")
+    p_verify.set_defaults(func=_cmd_verify_audit)
+
+    p_demo = sub.add_parser("demo", help="Run a reproducible local end-to-end firewall demonstration.")
+    p_demo.add_argument("--keep-dir", help="Optional directory to retain generated SQLite, state, and audit files.")
+    p_demo.add_argument("--json", action="store_true", help="Output structured JSON report.")
+    p_demo.set_defaults(func=_cmd_demo)
+
+    p_mcp = sub.add_parser("mcp", help="Start the TradeGate MCP server over stdio.")
+    p_mcp.add_argument("--config", help="Path to TOML/JSON/YAML RiskConfig file.")
+    p_mcp.add_argument("--state-dir", help="Directory for durable risk state, kill switch, audit log, and paper DB.")
+    p_mcp.add_argument(
+        "--broker",
+        choices=("local", "alpaca-paper"),
+        help="Paper broker adapter to back the MCP server (default: local).",
+    )
+    p_mcp.add_argument("--initial-cash", help="Initial cash for the local paper broker (default: 100000).")
+    p_mcp.set_defaults(func=_cmd_mcp)
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
