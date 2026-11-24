@@ -77,6 +77,9 @@ def _cmd_ui(args: argparse.Namespace) -> int:
         port=args.port,
         state_dir=Path(args.state_dir) if args.state_dir else None,
         open_browser=not args.no_browser,
+        multi_session=args.multi_session,
+        max_sessions=args.max_sessions,
+        session_ttl_seconds=args.session_ttl,
     )
 
 
@@ -110,10 +113,27 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_ui = sub.add_parser("ui", help="Launch the interactive local Web UI backed by the live paper firewall.")
     p_ui.add_argument("--host", default="127.0.0.1", help="Bind host address (default: 127.0.0.1).")
-    p_ui.add_argument("--port", type=int, default=8790, help="Bind port (default: 8790).")
+    p_ui.add_argument("--port", type=int, default=None, help="Bind port (default: $PORT or 8790).")
     p_ui.add_argument(
         "--state-dir",
         help="Optional persistent directory for sandbox state, SQLite broker, kill switch, and audit.jsonl.",
+    )
+    p_ui.add_argument(
+        "--multi-session",
+        action="store_true",
+        help="Isolate each browser visitor in its own temporary sandbox session (for hosted demos).",
+    )
+    p_ui.add_argument(
+        "--max-sessions",
+        type=int,
+        default=64,
+        help="Maximum concurrent visitor sandboxes in --multi-session mode (default: 64).",
+    )
+    p_ui.add_argument(
+        "--session-ttl",
+        type=int,
+        default=1800,
+        help="Idle TTL in seconds before evicting a visitor sandbox in --multi-session mode (default: 1800).",
     )
     p_ui.add_argument("--no-browser", action="store_true", help="Do not open a browser window automatically.")
     p_ui.set_defaults(func=_cmd_ui)

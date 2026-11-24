@@ -100,15 +100,25 @@ Launch the local interactive execution firewall desk in your browser (zero extra
 
 ```bash
 tradegate ui
-# Optional flags:
+# Persistent local state dir:
 tradegate ui --host 127.0.0.1 --port 8790 --state-dir ./var/ui-sandbox --no-browser
+# Multi-visitor isolated hosted mode (one sandbox per browser visitor):
+tradegate ui --host 0.0.0.0 --port 8790 --no-browser --multi-session
 ```
 
-The UI starts with an isolated `$100,000` paper sandbox (`AAPL`, `MSFT`, `NVDA`, `SPY`, 20% position/order cap, 300s snapshot staleness cap, NYSE holidays, `allow_downsize=true`) and provides:
+Or run the included non-root container (`Dockerfile`) on Render, Fly.io, Railway, or Docker:
 
-- One-click live scenario triggers (valid buy, duplicate retry block, oversized monotone binary-search downsize, stale snapshot block, NYSE holiday block, rogue fill kill-switch latch, and 1-byte SHA-256 tamper check) plus a full 7-step sequence runner.
-- Custom order ticket (`Dry-Run Check` and `Submit Guarded Order`) with measured wall-clock latency and verbatim gate/sizing output.
-- Real-time portfolio exposure/position-weight gauges, operator kill-switch trip/release controls, live `audit.jsonl` hash-chain inspection, and one-click sandbox reset.
+```bash
+docker build -t tradegate .
+docker run -p 8790:8790 tradegate
+```
+
+The UI starts with an isolated `$100,000` paper sandbox (`AAPL`, `MSFT`, `NVDA`, `SPY`, 20% position/order cap, 5% price collar, 300s snapshot staleness cap, NYSE holidays, `allow_downsize=true`) and provides:
+
+- **8 live attack & failure triggers** (valid buy, duplicate retry block, oversized monotone binary-search downsize, **indirect prompt-injection hijack blocked by 5% price collar**, stale snapshot block, NYSE holiday block, rogue fill kill-switch latch, and 1-byte SHA-256 tamper check) plus an 8-step sequence runner.
+- **Live Risk Policy Editor (`Policy`)**: Edit position/order/gross caps, daily order limit, `allow_downsize`, and blocked symbols live — reloads `DefaultRiskEngine` against the same positions, kill switch, and SHA-256 hash chain.
+- **Self-Serve Verification & MCP Kit (`Export .jsonl` / `Connect MCP`)**: Download the raw on-disk `audit.jsonl` to run `tradegate verify-audit` locally, and copy ready-to-paste MCP configs for Claude Desktop, Cursor, or Copilot.
+- **Custom order ticket**, real-time exposure/weight gauges, operator kill-switch trip/release controls, `/healthz` probe, and one-click sandbox reset.
 
 ## MCP Server
 

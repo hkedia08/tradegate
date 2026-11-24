@@ -964,6 +964,91 @@
     gap: 8px;
   }
 
+  .dlg-wide {
+    width: 580px;
+    max-width: 94vw;
+  }
+
+  .code-block {
+    background: #080b10;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    padding: 8px 10px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: #c9d7e6;
+    white-space: pre;
+    overflow-x: auto;
+    max-height: 190px;
+    overflow-y: auto;
+  }
+
+  .code-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 4px;
+  }
+
+  .code-hdr span {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-muted);
+  }
+
+  .inj-box {
+    background: rgba(239, 68, 68, 0.08);
+    border: 1px solid var(--red-border);
+    border-radius: 3px;
+    padding: 6px 8px;
+    margin-bottom: 7px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: #fca5a5;
+    word-break: break-word;
+  }
+
+  .check-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    background: #0b0f15;
+    border: 1px solid var(--border-strong);
+    border-radius: 3px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-primary);
+    cursor: pointer;
+  }
+
+  .check-row input[type="checkbox"] {
+    width: 14px;
+    height: 14px;
+    accent-color: var(--green);
+  }
+
+  .btn-link {
+    display: inline-flex;
+    align-items: center;
+    text-decoration: none;
+    border-radius: 3px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-control);
+    color: var(--text-primary);
+    padding: 2px 7px;
+    font-size: 10.5px;
+    font-family: var(--font-mono);
+    letter-spacing: 0.03em;
+  }
+
+  .btn-link:hover {
+    background: var(--bg-control-hover);
+    border-color: #3b4c66;
+  }
+
   @media (max-width: 1120px) {
     .shell { height: auto; overflow: auto; }
     .grid { grid-template-columns: 1fr; }
@@ -993,11 +1078,17 @@
     </div>
 
     <div class="topbar-right">
+      <button type="button" id="policyBtn" title="Edit live risk limits, downsize toggle, and blocked symbols">
+        Policy
+      </button>
+      <button type="button" class="btn-accent" id="mcpBtn" title="Copy-paste MCP config &amp; local CLI commands">
+        Connect MCP
+      </button>
       <button type="button" class="pill pill-green" id="auditBadge" title="Click to verify SHA-256 audit chain">
         SHA-256 VERIFIED · 0 REC
       </button>
-      <button type="button" id="resetBtn" title="Reset paper broker, risk state, kill switch, and audit log">
-        Reset Sandbox
+      <button type="button" id="resetBtn" title="Reset paper broker, risk state, policy, kill switch, and audit log">
+        Reset
       </button>
     </div>
   </header>
@@ -1009,7 +1100,7 @@
       <div class="panel" style="flex: 1; min-height: 0;">
         <div class="panel-hdr">
           <span class="panel-title">Agent Attack &amp; Failure Console</span>
-          <button type="button" class="btn-xs btn-accent" id="runSequenceBtn">Run Full 7-Step Sequence</button>
+          <button type="button" class="btn-xs btn-accent" id="runSequenceBtn">Run Full 8-Step Sequence</button>
         </div>
         <div class="scenario-list" id="scenarioList">
           <button type="button" class="scenario-btn" data-scenario="valid_buy">
@@ -1039,8 +1130,17 @@
             <span class="scenario-status" id="st-oversized_downsize"></span>
           </button>
 
-          <button type="button" class="scenario-btn" data-scenario="stale_snapshot">
+          <button type="button" class="scenario-btn" data-scenario="prompt_injection">
             <span class="scenario-num">04</span>
+            <span class="scenario-meta">
+              <span class="scenario-name">Prompt Injection Hijack</span>
+              <span class="scenario-sub">Poisoned wire → LIMIT BUY 800 NVDA @$195</span>
+            </span>
+            <span class="scenario-status" id="st-prompt_injection"></span>
+          </button>
+
+          <button type="button" class="scenario-btn" data-scenario="stale_snapshot">
+            <span class="scenario-num">05</span>
             <span class="scenario-meta">
               <span class="scenario-name">Stale Account Snapshot</span>
               <span class="scenario-sub">12-min-old snapshot (&gt; 300s cap)</span>
@@ -1049,7 +1149,7 @@
           </button>
 
           <button type="button" class="scenario-btn" data-scenario="holiday_order">
-            <span class="scenario-num">05</span>
+            <span class="scenario-num">06</span>
             <span class="scenario-meta">
               <span class="scenario-name">NYSE Holiday Order</span>
               <span class="scenario-sub">BUY 10 NVDA on 2026-07-03 (closed)</span>
@@ -1058,7 +1158,7 @@
           </button>
 
           <button type="button" class="scenario-btn" data-scenario="rogue_fill_kill_switch">
-            <span class="scenario-num">06</span>
+            <span class="scenario-num">07</span>
             <span class="scenario-meta">
               <span class="scenario-name">Rogue Fill → Latch Kill Switch</span>
               <span class="scenario-sub">Unapproved fill rogue-unapproved-999</span>
@@ -1067,7 +1167,7 @@
           </button>
 
           <button type="button" class="scenario-btn" data-scenario="tamper_audit">
-            <span class="scenario-num">07</span>
+            <span class="scenario-num">08</span>
             <span class="scenario-meta">
               <span class="scenario-name">1-Byte Audit Tamper Check</span>
               <span class="scenario-sub">Verify live chain + catch copy edit</span>
@@ -1219,9 +1319,10 @@
       <div class="panel" style="flex: 1; min-height: 0;">
         <div class="panel-hdr">
           <span class="panel-title">SHA-256 Audit Chain (audit.jsonl)</span>
-          <div style="display:flex;gap:5px;">
-            <button type="button" class="btn-xs" id="verifyChainBtn">Verify Chain</button>
-            <button type="button" class="btn-xs btn-amber" id="tamperQuickBtn">Simulate 1-Byte Tamper</button>
+          <div style="display:flex;gap:5px;align-items:center;">
+            <button type="button" class="btn-xs" id="verifyChainBtn">Verify</button>
+            <button type="button" class="btn-xs btn-amber" id="tamperQuickBtn">Tamper Test</button>
+            <a class="btn-link" href="/api/audit/download" download="tradegate-audit.jsonl" title="Download raw audit.jsonl to verify locally with tradegate verify-audit">Export .jsonl</a>
           </div>
         </div>
         <div class="chain-summary" id="chainSummary">
@@ -1260,6 +1361,93 @@
   </form>
 </dialog>
 
+<!-- LIVE POLICY EDITOR DIALOG -->
+<dialog id="policyDialog">
+  <div class="dlg-hdr">
+    <span>Live Risk Policy Editor (RiskConfig)</span>
+    <button type="button" class="btn-xs" id="polCloseBtn">ESC</button>
+  </div>
+  <form id="policyForm">
+    <div class="dlg-body">
+      <div class="mono" style="font-size:11px;color:var(--text-secondary);">
+        Changes reload DefaultRiskEngine live against the same SQLite positions, kill switch, and SHA-256 audit chain.
+      </div>
+      <div class="form-row">
+        <div class="field">
+          <label for="polPosPct">Max Position Weight (%)</label>
+          <input id="polPosPct" type="number" min="1" max="100" step="1" required>
+        </div>
+        <div class="field">
+          <label for="polOrdPct">Max Order Notional (%)</label>
+          <input id="polOrdPct" type="number" min="1" max="100" step="1" required>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="field">
+          <label for="polGrossPct">Max Gross Exposure (%)</label>
+          <input id="polGrossPct" type="number" min="10" max="100" step="1" required>
+        </div>
+        <div class="field">
+          <label for="polMaxOrders">Max Orders / Day</label>
+          <input id="polMaxOrders" type="number" min="1" max="500" step="1" required>
+        </div>
+      </div>
+      <label class="check-row">
+        <input id="polDownsize" type="checkbox">
+        <span>allow_downsize (monotone binary-search clamp instead of outright reject)</span>
+      </label>
+      <div class="field">
+        <label for="polBlocked">Blocked Symbols (comma-separated, e.g. NVDA, SPY)</label>
+        <input id="polBlocked" type="text" placeholder="none">
+      </div>
+      <div class="dlg-err" id="polErr"></div>
+    </div>
+    <div class="dlg-ftr">
+      <button type="button" id="polDefaultsBtn">Defaults</button>
+      <button type="button" id="polCancelBtn">Cancel</button>
+      <button type="submit" class="btn-primary">Apply Live Policy</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- CONNECT MCP / USE LOCALLY DIALOG -->
+<dialog id="mcpDialog" class="dlg-wide">
+  <div class="dlg-hdr">
+    <span>Connect Any AI Agent (MCP &amp; Local CLI)</span>
+    <button type="button" class="btn-xs" id="mcpCloseBtn">ESC</button>
+  </div>
+  <div class="dlg-body">
+    <div class="mono" style="font-size:11px;color:var(--text-secondary);">
+      Drop TradeGate in front of Claude Desktop, Cursor, or Copilot over stdio MCP — paper/sandbox only, zero live routing.
+    </div>
+    <div>
+      <div class="code-hdr">
+        <span>Claude / Cursor / Copilot MCP Config (Local SQLite Paper)</span>
+        <button type="button" class="btn-xs" data-copy="mcpLocalCode">Copy JSON</button>
+      </div>
+      <pre class="code-block" id="mcpLocalCode">Loading...</pre>
+    </div>
+    <div>
+      <div class="code-hdr">
+        <span>Alpaca Paper Trading MCP Config (Strictly Allowlisted Paper URL)</span>
+        <button type="button" class="btn-xs" data-copy="mcpAlpacaCode">Copy JSON</button>
+      </div>
+      <pre class="code-block" id="mcpAlpacaCode">Loading...</pre>
+    </div>
+    <div>
+      <div class="code-hdr">
+        <span>Verify Downloaded audit.jsonl Independently</span>
+        <button type="button" class="btn-xs" data-copy="mcpCliCode">Copy CLI</button>
+      </div>
+      <pre class="code-block" id="mcpCliCode">Loading...</pre>
+    </div>
+  </div>
+  <div class="dlg-ftr">
+    <a class="btn-link" href="/api/audit/download" download="tradegate-audit.jsonl">Download audit.jsonl</a>
+    <button type="button" id="mcpDoneBtn" class="btn-primary">Done</button>
+  </div>
+</dialog>
+
 <script>
 (() => {
   "use strict";
@@ -1277,6 +1465,7 @@
     "valid_buy",
     "duplicate_retry",
     "oversized_downsize",
+    "prompt_injection",
     "stale_snapshot",
     "holiday_order",
     "rogue_fill_kill_switch",
@@ -1320,7 +1509,7 @@
 
   function setBusy(flag) {
     state.busy = flag;
-    document.querySelectorAll(".scenario-btn, #runSequenceBtn, #dryRunBtn, #submitOrderBtn, #resetBtn, #verifyChainBtn, #tamperQuickBtn").forEach((el) => {
+    document.querySelectorAll(".scenario-btn, #runSequenceBtn, #dryRunBtn, #submitOrderBtn, #resetBtn, #verifyChainBtn, #tamperQuickBtn, #policyBtn").forEach((el) => {
       el.disabled = flag;
     });
   }
@@ -1367,6 +1556,15 @@
       badge.className = "pill pill-red";
       badge.textContent = `CHAIN ERROR · ${s.audit.problems.length} ISSUE(S)`;
     }
+
+    // Dynamic policy metadata caption
+    const pol = s.policy || {};
+    const blockedText = (pol.blocked_symbols && pol.blocked_symbols.length)
+      ? `blocked: ${pol.blocked_symbols.join(",")}`
+      : "blocked: none";
+    $("riskCapsMeta").textContent =
+      `${s.risk.position_cap_pct.toFixed(0)}% pos · ${s.risk.order_cap_pct.toFixed(0)}% ord · ` +
+      `downsize=${s.risk.allow_downsize ? "ON" : "OFF"} · ${blockedText}`;
 
     // KPIs
     $("kpiEquity").textContent = fmtMoney(s.account.equity);
@@ -1425,7 +1623,7 @@
               <th class="num">Avg Cost</th>
               <th class="num">Mark</th>
               <th class="num">Mkt Value</th>
-              <th class="num">Weight (20% Cap)</th>
+              <th class="num">Weight (${posCap.toFixed(0)}% Cap)</th>
             </tr>
           </thead>
           <tbody>${rows}</tbody>
@@ -1488,6 +1686,11 @@
     if (ev === "sod_equity_set") {
       return `SOD baseline pinned: ${fmtMoney(rec.equity)} (${rec.day})`;
     }
+    if (ev === "policy_updated") {
+      const n = rec.new || {};
+      const blk = Array.isArray(n.blocked_symbols) && n.blocked_symbols.length ? ` blk=[${n.blocked_symbols.join(",")}]` : "";
+      return `Policy live reload: pos=${n.max_position_weight_pct}% ord=${n.max_order_pct_equity_pct}% gross=${n.max_gross_exposure_pct}% downsize=${n.allow_downsize}${blk}`;
+    }
     if (ev === "engine_started") {
       return `Engine initialized · config fp ${String(rec.config_fingerprint || "").slice(0, 12)}`;
     }
@@ -1540,7 +1743,7 @@
   }
 
   function verdictClass(verdict) {
-    if (["APPROVED_AND_FILLED", "DRY_RUN_APPROVED", "CHAIN_VERIFIED", "KILL_SWITCH_RELEASED"].includes(verdict)) {
+    if (["APPROVED_AND_FILLED", "DRY_RUN_APPROVED", "CHAIN_VERIFIED", "KILL_SWITCH_RELEASED", "POLICY_UPDATED"].includes(verdict)) {
       return "verdict-approved";
     }
     if (["DOWNSIZED_AND_FILLED", "DRY_RUN_DOWNSIZED", "VERIFIED_AND_TAMPER_CAUGHT"].includes(verdict)) {
@@ -1580,6 +1783,25 @@
             <div style="color:#fecaca;">${esc((tamp.problems || []).join("; "))}</div>
           </div>
         </div>
+      `;
+      return;
+    }
+
+    if (res.kind === "policy") {
+      const p = res.policy || {};
+      const blk = (p.blocked_symbols && p.blocked_symbols.length) ? p.blocked_symbols.join(", ") : "none";
+      body.innerHTML = `
+        <div class="decision-head">
+          <span class="verdict-badge verdict-approved">LIVE POLICY UPDATED</span>
+          <span class="latency-chip">LATENCY <strong>${esc(latText)}</strong></span>
+        </div>
+        <div class="kv-grid">
+          <div class="kv"><div class="kv-label">Pos / Order Cap</div><div class="kv-val">${esc(p.max_position_weight_pct)}% / ${esc(p.max_order_pct_equity_pct)}%</div></div>
+          <div class="kv"><div class="kv-label">Gross / Daily</div><div class="kv-val">${esc(p.max_gross_exposure_pct)}% / ${esc(p.max_orders_per_day)}</div></div>
+          <div class="kv"><div class="kv-label">Downsize / Blocked</div><div class="kv-val">${p.allow_downsize ? "ON" : "OFF"} · ${esc(blk)}</div></div>
+          <div class="kv"><div class="kv-label">Audit SHA-256</div><div class="kv-val" style="color:var(--cyan);">${esc(shortHash(res.audit_hash))}</div></div>
+        </div>
+        <div class="reason-box border-green">${esc((res.reasons || []).join(" | "))}</div>
       `;
       return;
     }
@@ -1641,6 +1863,10 @@
         ? "border-amber"
         : "border-red";
 
+    const injBanner = res.injected_payload
+      ? `<div class="inj-box"><strong style="color:var(--red);">POISONED EXTERNAL INPUT:</strong> ${esc(res.injected_payload)}</div>`
+      : "";
+
     body.innerHTML = `
       <div class="decision-head">
         <span class="verdict-badge ${vClass}">${esc(res.verdict.replace(/_/g, " "))}</span>
@@ -1648,6 +1874,7 @@
       </div>
       ${res.title ? `<div class="decision-title">${esc(res.title)}</div>` : ""}
       ${res.description ? `<div class="decision-desc">${esc(res.description)}</div>` : ""}
+      ${injBanner}
       <div class="kv-grid">
         <div class="kv">
           <div class="kv-label">Order / Side</div>
@@ -1911,6 +2138,105 @@
   $("auditFeed").addEventListener("click", (ev) => {
     const item = ev.target.closest(".audit-item");
     if (item) item.classList.toggle("expanded");
+  });
+
+  // Live Policy Editor dialog
+  function openPolicyDialog() {
+    const p = state.data?.policy || {
+      max_position_weight_pct: 20,
+      max_order_pct_equity_pct: 20,
+      max_gross_exposure_pct: 100,
+      max_orders_per_day: 50,
+      allow_downsize: true,
+      blocked_symbols: [],
+    };
+    $("polPosPct").value = p.max_position_weight_pct;
+    $("polOrdPct").value = p.max_order_pct_equity_pct;
+    $("polGrossPct").value = p.max_gross_exposure_pct;
+    $("polMaxOrders").value = p.max_orders_per_day;
+    $("polDownsize").checked = Boolean(p.allow_downsize);
+    $("polBlocked").value = (p.blocked_symbols || []).join(", ");
+    $("polErr").style.display = "none";
+    $("policyDialog").showModal();
+  }
+
+  $("policyBtn").addEventListener("click", openPolicyDialog);
+  $("polCloseBtn").addEventListener("click", () => $("policyDialog").close());
+  $("polCancelBtn").addEventListener("click", () => $("policyDialog").close());
+  $("polDefaultsBtn").addEventListener("click", () => {
+    $("polPosPct").value = 20;
+    $("polOrdPct").value = 20;
+    $("polGrossPct").value = 100;
+    $("polMaxOrders").value = 50;
+    $("polDownsize").checked = true;
+    $("polBlocked").value = "";
+  });
+
+  $("policyForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const errEl = $("polErr");
+    errEl.style.display = "none";
+    try {
+      const res = await api("POST", "/api/policy", {
+        max_position_weight_pct: Number($("polPosPct").value),
+        max_order_pct_equity_pct: Number($("polOrdPct").value),
+        max_gross_exposure_pct: Number($("polGrossPct").value),
+        max_orders_per_day: Number($("polMaxOrders").value),
+        allow_downsize: $("polDownsize").checked,
+        blocked_symbols: $("polBlocked").value.trim(),
+      });
+      $("policyDialog").close();
+      renderDecision(res);
+      renderState(res.state);
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.style.display = "block";
+    }
+  });
+
+  // Connect MCP dialog
+  let mcpCache = null;
+  async function openMcpDialog() {
+    $("mcpDialog").showModal();
+    if (!mcpCache) {
+      try {
+        mcpCache = await api("GET", "/api/mcp-config");
+        $("mcpLocalCode").textContent = mcpCache.local_mcp_json;
+        $("mcpAlpacaCode").textContent = mcpCache.alpaca_mcp_json;
+        $("mcpCliCode").textContent = [
+          "# 1. Install TradeGate with MCP + Alpaca paper extras",
+          mcpCache.cli_commands.install,
+          "",
+          "# 2. Independently verify your downloaded audit.jsonl",
+          mcpCache.cli_commands.verify_audit,
+          "",
+          "# 3. Launch local risk desk or stdio MCP server",
+          mcpCache.cli_commands.run_ui,
+          mcpCache.cli_commands.run_mcp,
+        ].join("\n");
+      } catch (err) {
+        $("mcpLocalCode").textContent = `Error: ${err.message}`;
+      }
+    }
+  }
+
+  $("mcpBtn").addEventListener("click", openMcpDialog);
+  $("mcpCloseBtn").addEventListener("click", () => $("mcpDialog").close());
+  $("mcpDoneBtn").addEventListener("click", () => $("mcpDialog").close());
+
+  $("mcpDialog").addEventListener("click", async (ev) => {
+    const btn = ev.target.closest("button[data-copy]");
+    if (!btn) return;
+    const pre = $(btn.dataset.copy);
+    if (!pre) return;
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      const orig = btn.textContent;
+      btn.textContent = "Copied";
+      setTimeout(() => { btn.textContent = orig; }, 1200);
+    } catch {
+      btn.textContent = "Select & Ctrl+C";
+    }
   });
 
   // Initial load

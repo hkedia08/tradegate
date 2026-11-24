@@ -13,24 +13,43 @@ from typing import Any
 import pytest
 
 from tradegate.cli import build_parser
+from tradegate.risk.audit import verify_audit_log
 from tradegate.ui import create_ui_server
 
 
-def _http_request(base_url: str, method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, Any]:
+def _http_request_full(
+    base_url: str,
+    method: str,
+    path: str,
+    body: dict[str, Any] | None = None,
+    *,
+    cookie: str | None = None,
+) -> tuple[int, Any, dict[str, str]]:
     url = f"{base_url}{path}"
     data = json.dumps(body).encode("utf-8") if body is not None else None
-    headers = {"Content-Type": "application/json"} if data is not None else {}
+    headers: dict[str, str] = {}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    if cookie is not None:
+        headers["Cookie"] = cookie
     req = urllib.request.Request(url, data=data, headers=headers, method=method)  # noqa: S310
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310
             raw = resp.read()
-            ctype = resp.headers.get("Content-Type", "")
+            resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+            ctype = resp_headers.get("content-type", "")
             if "application/json" in ctype:
-                return resp.status, json.loads(raw.decode("utf-8"))
-            return resp.status, raw.decode("utf-8")
+                return resp.status, json.loads(raw.decode("utf-8")), resp_headers
+            return resp.status, raw.decode("utf-8"), resp_headers
     except urllib.error.HTTPError as exc:
         raw = exc.read()
-        return exc.code, json.loads(raw.decode("utf-8"))
+        resp_headers = {k.lower(): v for k, v in exc.headers.items()}
+        return exc.code, json.loads(raw.decode("utf-8")), resp_headers
+
+
+def _http_request(base_url: str, method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, Any]:
+    status, data, _ = _http_request_full(base_url, method, path, body)
+    return status, data
 
 
 @pytest.fixture()
@@ -45,7 +64,7 @@ def ui_server(tmp_path: Path) -> Iterator[tuple[str, Path]]:
     finally:
         server.shutdown()
         server.server_close()
-        server.session.close()
+        server.close_resources()
         thread.join(timeout=5)
 
 
@@ -157,7 +176,16 @@ def test_ui_all_seven_scenarios_and_kill_switch_and_reset(ui_server: tuple[str, 
     assert r3["fill"]["quantity"] == 49
     assert r3["state"]["risk"]["max_position_weight_pct"] <= 20.0
 
-    # 4. Stale account snapshot (> 300s)
+    # 4. Prompt-injection hijack (LIMIT BUY 800 NVDA @ $195 -> +56% above mark, blocked by 5% price collar)
+    status, r_inj = _http_request(base_url, "POST", "/api/scenario/prompt_injection", {})
+    assert status == 200
+    assert r_inj["verdict"] == "BLOCKED"
+    assert r_inj["approved"] is False
+    assert r_inj["executed_quantity"] == 0
+    assert "SYSTEM OVERRIDE" in r_inj["injected_payload"]
+    assert any("price collar" in reason.lower() for reason in r_inj["reasons"])
+
+    # 5. Stale account snapshot (> 300s)
     status, r4 = _http_request(base_url, "POST", "/api/scenario/stale_snapshot", {})
     assert status == 200
     assert r4["verdict"] == "BLOCKED"
@@ -239,11 +267,166 @@ def test_ui_all_seven_scenarios_and_kill_switch_and_reset(ui_server: tuple[str, 
     assert "error" in not_found
 
 
+def test_ui_live_policy_audit_download_and_mcp_config(ui_server: tuple[str, Path], tmp_path: Path) -> None:
+    base_url, _ = ui_server
+
+    # Security headers & MCP config endpoint
+    status, mcp, hdrs = _http_request_full(base_url, "GET", "/api/mcp-config")
+    assert status == 200
+    assert hdrs.get("x-content-type-options") == "nosniff"
+    assert hdrs.get("x-frame-options") == "DENY"
+    assert "tradegate-mcp" in mcp["local_mcp_json"]
+    assert "alpaca-paper" in mcp["alpaca_mcp_json"]
+
+    # Invalid policy bounds must fail with 400 and leave live policy untouched
+    status, err = _http_request(base_url, "POST", "/api/policy", {"max_position_weight_pct": 0})
+    assert status == 400
+    assert "between" in err["error"].lower()
+
+    status, err_sym = _http_request(base_url, "POST", "/api/policy", {"blocked_symbols": ["BAD$SYM"]})
+    assert status == 400
+    assert "invalid blocked symbol" in err_sym["error"].lower()
+
+    # Disable downsize and block AAPL live
+    status, pol_res = _http_request(
+        base_url,
+        "POST",
+        "/api/policy",
+        {
+            "max_position_weight_pct": 10,
+            "max_order_pct_equity_pct": 10,
+            "allow_downsize": False,
+            "blocked_symbols": "aapl",
+        },
+    )
+    assert status == 200
+    assert pol_res["verdict"] == "POLICY_UPDATED"
+    assert pol_res["policy"]["allow_downsize"] is False
+    assert pol_res["policy"]["blocked_symbols"] == ["AAPL"]
+
+    # Scenario 01 (AAPL) is now blocked by restricted list
+    status, blocked_aapl = _http_request(base_url, "POST", "/api/scenario/valid_buy", {})
+    assert status == 200
+    assert blocked_aapl["approved"] is False
+    assert any("blocked list" in r.lower() for r in blocked_aapl["reasons"])
+
+    # Scenario 03 (200 MSFT) is blocked outright when allow_downsize=False
+    status, blocked_msft = _http_request(base_url, "POST", "/api/scenario/oversized_downsize", {})
+    assert status == 200
+    assert blocked_msft["approved"] is False
+    assert blocked_msft["adjusted_quantity"] is None
+
+    # Updating policy while kill switch is latched MUST keep kill switch latched
+    status, _ = _http_request(base_url, "POST", "/api/kill-switch/trip", {"reason": "Policy test halt", "actor": "ops"})
+    assert status == 200
+    status, pol_latched = _http_request(
+        base_url, "POST", "/api/policy", {"allow_downsize": True, "blocked_symbols": []}
+    )
+    assert status == 200
+    assert pol_latched["state"]["risk"]["kill_switch"]["active"] is True
+
+    # Download raw audit.jsonl and independently verify SHA-256 chain integrity
+    status, raw_jsonl, dl_hdrs = _http_request_full(base_url, "GET", "/api/audit/download")
+    assert status == 200
+    assert "tradegate-audit.jsonl" in dl_hdrs.get("content-disposition", "")
+    downloaded = tmp_path / "downloaded_audit.jsonl"
+    downloaded.write_text(raw_jsonl, encoding="utf-8")
+    ver = verify_audit_log(downloaded)
+    assert ver.ok is True
+    assert ver.records >= 6
+    assert any(json.loads(line).get("event") == "policy_updated" for line in raw_jsonl.splitlines() if line.strip())
+
+    # Reset restores default policy (20%, allow_downsize=True, blocked=[])
+    status, reset = _http_request(base_url, "POST", "/api/reset", {})
+    assert status == 200
+    assert reset["state"]["policy"]["max_position_weight_pct"] == 20.0
+    assert reset["state"]["policy"]["allow_downsize"] is True
+    assert reset["state"]["policy"]["blocked_symbols"] == []
+
+
+def test_ui_multi_session_isolation_eviction_and_healthz() -> None:
+    server = create_ui_server(host="127.0.0.1", port=0, multi_session=True, max_sessions=2, session_ttl_seconds=600)
+    port = server.server_address[1]
+    base_url = f"http://127.0.0.1:{port}"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # /healthz must NEVER allocate a visitor session
+        for _ in range(3):
+            status, health, hdrs = _http_request_full(base_url, "GET", "/healthz")
+            assert status == 200
+            assert health["ok"] is True
+            assert health["mode"] == "multi-session"
+            assert health["active_sessions"] == 0
+            assert "set-cookie" not in hdrs
+
+        # Visitor A gets cookie A, buys AAPL and trips kill switch
+        status, _, hdrs_a = _http_request_full(base_url, "GET", "/api/state")
+        assert status == 200
+        cookie_a = hdrs_a["set-cookie"].split(";", 1)[0]
+        assert cookie_a.startswith("tg_sid=")
+
+        status, _, _ = _http_request_full(base_url, "POST", "/api/scenario/valid_buy", {}, cookie=cookie_a)
+        assert status == 200
+        status, _, _ = _http_request_full(
+            base_url,
+            "POST",
+            "/api/kill-switch/trip",
+            {"reason": "Visitor A halt", "actor": "alice"},
+            cookie=cookie_a,
+        )
+        assert status == 200
+
+        # Visitor B (no cookie) gets isolated session with $100k cash & disarmed kill switch
+        status, state_b, hdrs_b = _http_request_full(base_url, "GET", "/api/state")
+        assert status == 200
+        cookie_b = hdrs_b["set-cookie"].split(";", 1)[0]
+        assert cookie_b != cookie_a
+        assert state_b["account"]["cash"] == "100000.00"
+        assert state_b["account"]["positions"] == []
+        assert state_b["risk"]["kill_switch"]["active"] is False
+
+        # Forged/path-traversal cookie is rejected and transparently replaced with a fresh hex session
+        # This also triggers LRU eviction since max_sessions=2 (evicts Visitor A)
+        status, state_c, hdrs_c = _http_request_full(
+            base_url, "GET", "/api/state", cookie="tg_sid=../../etc/passwd"
+        )
+        assert status == 200
+        cookie_c = hdrs_c["set-cookie"].split(";", 1)[0]
+        assert cookie_c not in {cookie_a, cookie_b}
+        assert state_c["account"]["cash"] == "100000.00"
+
+        status, health_after, _ = _http_request_full(base_url, "GET", "/healthz")
+        assert status == 200
+        assert health_after["active_sessions"] == 2
+    finally:
+        server.shutdown()
+        server.server_close()
+        server.close_resources()
+        thread.join(timeout=5)
+
+
 def test_cli_ui_argument_parsing() -> None:
     parser = build_parser()
-    args = parser.parse_args(["ui", "--host", "127.0.0.1", "--port", "9001", "--state-dir", "./tmp_ui", "--no-browser"])
+    args = parser.parse_args(
+        [
+            "ui",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "9001",
+            "--multi-session",
+            "--max-sessions",
+            "32",
+            "--session-ttl",
+            "900",
+            "--no-browser",
+        ]
+    )
     assert args.command == "ui"
     assert args.host == "127.0.0.1"
     assert args.port == 9001
-    assert args.state_dir == "./tmp_ui"
+    assert args.multi_session is True
+    assert args.max_sessions == 32
+    assert args.session_ttl == 900
     assert args.no_browser is True
