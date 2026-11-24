@@ -1,4 +1,4 @@
-"""Command-line interface for TradeGate (`tradegate verify-audit`, `tradegate demo`, `tradegate mcp`)."""
+"""Command-line interface for TradeGate (`verify-audit`, `demo`, `ui`, `mcp`)."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from pathlib import Path
 from tradegate.demo import run_demo
 from tradegate.mcp_server import run_mcp_stdio
 from tradegate.risk.audit import verify_audit_log
+from tradegate.ui import run_ui_server
 
 
 def _cmd_verify_audit(args: argparse.Namespace) -> int:
@@ -70,6 +71,15 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_ui(args: argparse.Namespace) -> int:
+    return run_ui_server(
+        host=args.host,
+        port=args.port,
+        state_dir=Path(args.state_dir) if args.state_dir else None,
+        open_browser=not args.no_browser,
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="tradegate",
@@ -97,6 +107,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_mcp.add_argument("--initial-cash", help="Initial cash for the local paper broker (default: 100000).")
     p_mcp.set_defaults(func=_cmd_mcp)
+
+    p_ui = sub.add_parser("ui", help="Launch the interactive local Web UI backed by the live paper firewall.")
+    p_ui.add_argument("--host", default="127.0.0.1", help="Bind host address (default: 127.0.0.1).")
+    p_ui.add_argument("--port", type=int, default=8790, help="Bind port (default: 8790).")
+    p_ui.add_argument(
+        "--state-dir",
+        help="Optional persistent directory for sandbox state, SQLite broker, kill switch, and audit.jsonl.",
+    )
+    p_ui.add_argument("--no-browser", action="store_true", help="Do not open a browser window automatically.")
+    p_ui.set_defaults(func=_cmd_ui)
 
     return parser
 

@@ -1,0 +1,898 @@
+"""Interactive local Web UI (`tradegate ui`) backed 100% by the real TradeGate engine and SQLite paper broker.
+
+Uses only the Python standard library HTTP server (`ThreadingHTTPServer`) so `tradegate ui`
+works with a base install and zero frontend build steps.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import tempfile
+import threading
+import time
+import webbrowser
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as dtime
+from decimal import Decimal, InvalidOperation
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import resources
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
+
+from tradegate.brokers.local_paper import LocalPaperBroker
+from tradegate.core.models import (
+    AccountSnapshot,
+    Fill,
+    Instrument,
+    Market,
+    Order,
+    OrderType,
+    Side,
+    TradingMode,
+)
+from tradegate.gateway import TradeGateway
+from tradegate.risk.audit import verify_audit_log
+from tradegate.risk.config import FeeConfig, Limits, MarketConfig, PathsConfig, PortfolioControls, RiskConfig
+from tradegate.risk.engine import DefaultRiskEngine
+from tradegate.risk.kill_switch import KillSwitchError
+
+ACCOUNT_ID = "sandbox-paper"
+INITIAL_CASH = Decimal("100000.00")
+NYSE_TZ = ZoneInfo("America/New_York")
+# Regular NYSE session baseline: Tuesday 2026-06-16 10:30:00 EDT (14:30:00 UTC)
+BASE_SESSION_UTC = datetime(2026, 6, 16, 14, 30, 0, tzinfo=UTC)
+HOLIDAY_SESSION_UTC = datetime(2026, 7, 3, 14, 30, 0, tzinfo=UTC)
+
+DEFAULT_PRICES: dict[str, Decimal] = {
+    "AAPL": Decimal("200.00"),
+    "MSFT": Decimal("400.00"),
+    "NVDA": Decimal("125.00"),
+    "SPY": Decimal("520.00"),
+}
+
+_SANDBOX_FILES = (
+    "risk_state.json",
+    "risk_state.json.lock",
+    "risk_state.json.engine.lock",
+    "audit.jsonl",
+    "audit.jsonl.lock",
+    "audit.tampered.jsonl",
+    "kill_switch.json",
+    "kill_switch.json.lock",
+    "KILL",
+    "paper_broker.sqlite3",
+    "paper_broker.sqlite3-wal",
+    "paper_broker.sqlite3-shm",
+    "paper_broker.sqlite3-journal",
+)
+
+
+def _load_index_html() -> bytes:
+    static_pkg = resources.files("tradegate").joinpath("ui_static", "index.html")
+    return static_pkg.read_bytes()
+
+
+def _build_sandbox_config(root: Path) -> RiskConfig:
+    return RiskConfig(
+        allowed_modes=(TradingMode.PAPER,),
+        require_calendar_in=(TradingMode.PAPER,),
+        require_durable_paths_in=(TradingMode.PAPER,),
+        limits=Limits(
+            max_position_weight=Decimal("0.20"),
+            max_gross_exposure=Decimal("1.00"),
+            max_order_pct_equity=Decimal("0.20"),
+            max_orders_per_day=50,
+            max_order_age_seconds=300,
+            max_account_age_seconds=300,
+            allow_downsize=True,
+        ),
+        markets={
+            Market.US: MarketConfig(
+                timezone="America/New_York",
+                session_open=dtime(9, 30),
+                session_close=dtime(16, 0),
+                holidays=(date(2026, 7, 3), date(2026, 12, 25)),
+                enforce_hours=True,
+                fees=FeeConfig(buy_bps=Decimal("5"), sell_bps=Decimal("5"), min_per_order=Decimal("1")),
+            )
+        },
+        portfolio=PortfolioControls(
+            timezone="America/New_York",
+            day_boundary=dtime(0, 0),
+            daily_loss_limit_pct=Decimal("0.03"),
+            allow_inferred_start_of_day=True,
+        ),
+        paths=PathsConfig(
+            state_path=str(root / "risk_state.json"),
+            audit_log_path=str(root / "audit.jsonl"),
+            kill_switch_state_path=str(root / "kill_switch.json"),
+            kill_switch_flag_path=str(root / "KILL"),
+        ),
+    )
+
+
+def _classify_order_verdict(action: str, result: dict[str, Any]) -> str:
+    approved = bool(result.get("approved"))
+    adjusted = result.get("adjusted_quantity") is not None
+    if action == "check":
+        if not approved:
+            return "DRY_RUN_BLOCKED"
+        return "DRY_RUN_DOWNSIZED" if adjusted else "DRY_RUN_APPROVED"
+    if not approved:
+        return "BLOCKED"
+    if not result.get("submitted"):
+        return "REJECTED"
+    return "DOWNSIZED_AND_FILLED" if adjusted else "APPROVED_AND_FILLED"
+
+
+class SandboxSession:
+    """Thread-safe controller owning a real TradeGateway, DefaultRiskEngine, and LocalPaperBroker."""
+
+    def __init__(self, *, state_dir: Path | None = None) -> None:
+        self._owns_dir = state_dir is None
+        self.work_dir = (
+            Path(state_dir).resolve()
+            if state_dir is not None
+            else Path(tempfile.mkdtemp(prefix="tradegate-ui-")).resolve()
+        )
+        self.work_dir.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._now = BASE_SESSION_UTC
+        self._manual_seq = 0
+        self.config: RiskConfig
+        self.broker: LocalPaperBroker
+        self.engine: DefaultRiskEngine
+        self.gateway: TradeGateway
+        self._init_stack()
+
+    def _clock(self) -> datetime:
+        return self._now
+
+    def _tick(self) -> None:
+        # Advance 1 second per action while remaining inside the NYSE regular session (09:30-16:00 EDT).
+        candidate = self._now + timedelta(seconds=1)
+        if candidate.astimezone(NYSE_TZ).time() >= dtime(15, 55):
+            self._now = BASE_SESSION_UTC
+        else:
+            self._now = candidate
+
+    def _init_stack(self) -> None:
+        self.config = _build_sandbox_config(self.work_dir)
+        self.broker = LocalPaperBroker(
+            db_path=self.work_dir / "paper_broker.sqlite3",
+            initial_cash=INITIAL_CASH,
+            account_id=ACCOUNT_ID,
+            prices=DEFAULT_PRICES,
+            clock=self._clock,
+        )
+        self.engine = DefaultRiskEngine(self.config, clock=self._clock)
+        acct = self.broker.get_account()
+        ny_day = self._now.astimezone(NYSE_TZ).date()
+        state_acct = self.engine.state.account(acct.account_id)
+        if state_acct.sod_day != ny_day or state_acct.sod_source != "pinned":
+            self.engine.set_start_of_day_equity(acct.account_id, acct.equity, ny_day)
+        self.gateway = TradeGateway(engine=self.engine, broker=self.broker, clock=self._clock)
+
+    def close(self) -> None:
+        with self._lock:
+            self.gateway.close()
+            if self._owns_dir:
+                shutil.rmtree(self.work_dir, ignore_errors=True)
+
+    def reset(self) -> dict[str, Any]:
+        with self._lock:
+            self.gateway.close()
+            for name in _SANDBOX_FILES:
+                target = self.work_dir / name
+                if target.exists():
+                    target.unlink()
+            self._now = BASE_SESSION_UTC
+            self._manual_seq = 0
+            self._init_stack()
+            return self.get_state()
+
+    def _all_marks(self, account: AccountSnapshot) -> dict[str, Decimal]:
+        instruments = [
+            Instrument(symbol=sym, market=Market.US, exchange="NASDAQ", currency="USD") for sym in DEFAULT_PRICES
+        ]
+        seen = {inst.symbol for inst in instruments}
+        for pos in account.positions:
+            if pos.instrument.symbol not in seen:
+                instruments.append(pos.instrument)
+                seen.add(pos.instrument.symbol)
+        return self.broker.get_prices(instruments)
+
+    def get_state(self) -> dict[str, Any]:
+        with self._lock:
+            risk = self.gateway.get_portfolio_risk()
+            account = self.broker.get_account()
+            marks = self._all_marks(account)
+            equity = Decimal(risk["equity"])
+            cap_weight = self.config.limits.max_position_weight
+
+            positions_out: list[dict[str, Any]] = []
+            max_pos_weight = Decimal("0")
+            for pos in account.positions:
+                if pos.quantity <= 0:
+                    continue
+                sym = pos.instrument.symbol
+                mark = marks.get(f"{pos.instrument.market.value}:{sym}", marks.get(sym, pos.avg_cost))
+                mv = mark * pos.quantity
+                weight = (mv / equity) if equity > 0 else Decimal("0")
+                if weight > max_pos_weight:
+                    max_pos_weight = weight
+                positions_out.append(
+                    {
+                        "symbol": sym,
+                        "market": pos.instrument.market.value,
+                        "quantity": int(pos.quantity) if isinstance(pos.quantity, int) else str(pos.quantity),
+                        "avg_cost": f"{pos.avg_cost:.2f}",
+                        "mark_price": f"{mark:.2f}",
+                        "market_value": f"{mv:.2f}",
+                        "weight_pct": round(float(weight * Decimal("100")), 2),
+                        "cap_pct": round(float(cap_weight * Decimal("100")), 2),
+                    }
+                )
+            positions_out.sort(key=lambda p: float(p["market_value"]), reverse=True)
+
+            ny_day = self._now.astimezone(NYSE_TZ).date()
+            acct_state = self.engine.state.account(account.account_id)
+            daily_orders = sum(1 for rec in acct_state.orders.values() if rec.trading_day == ny_day)
+
+            audit_check = self.gateway.verify_audit_chain()
+            raw_records = self.engine.audit.records()
+            recent_records = raw_records[-80:]
+
+            ny_now = self._now.astimezone(NYSE_TZ)
+            return {
+                "account": {
+                    "account_id": account.account_id,
+                    "mode": account.mode.value,
+                    "currency": account.currency,
+                    "cash": f"{account.cash:.2f}",
+                    "equity": f"{equity:.2f}",
+                    "high_water_mark": risk["high_water_mark"],
+                    "start_of_day_equity": risk["start_of_day_equity"],
+                    "positions": positions_out,
+                },
+                "risk": {
+                    "gross_exposure_pct": round(float(Decimal(risk["gross_exposure"]) * Decimal("100")), 2),
+                    "effective_gross_cap_pct": round(float(Decimal(risk["effective_gross_cap"]) * Decimal("100")), 2),
+                    "max_position_weight_pct": round(float(max_pos_weight * Decimal("100")), 2),
+                    "position_cap_pct": round(float(cap_weight * Decimal("100")), 2),
+                    "order_cap_pct": round(float(self.config.limits.max_order_pct_equity * Decimal("100")), 2),
+                    "drawdown_pct": round(float(Decimal(risk["drawdown"]) * Decimal("100")), 2),
+                    "drawdown_level": risk["drawdown_level"],
+                    "daily_return_pct": (
+                        round(float(Decimal(risk["daily_return"]) * Decimal("100")), 3)
+                        if risk["daily_return"] is not None
+                        else 0.0
+                    ),
+                    "daily_loss_breached": risk["daily_loss_breached"],
+                    "daily_orders": daily_orders,
+                    "max_orders_per_day": self.config.limits.max_orders_per_day,
+                    "max_account_age_seconds": self.config.limits.max_account_age_seconds,
+                    "allow_downsize": self.config.limits.allow_downsize,
+                    "kill_switch": risk["kill_switch"],
+                    "warnings": risk["warnings"],
+                    "fatal_reason": risk["fatal_reason"],
+                },
+                "audit": {
+                    "ok": audit_check["ok"],
+                    "records": audit_check["records"],
+                    "latest_hash": audit_check["latest_hash"],
+                    "problems": audit_check["problems"],
+                    "path": audit_check["path"],
+                    "entries": recent_records,
+                },
+                "marks": {sym: f"{price:.2f}" for sym, price in DEFAULT_PRICES.items()},
+                "session": {
+                    "clock_utc": self._now.isoformat(),
+                    "clock_ny": ny_now.strftime("%Y-%m-%d %H:%M:%S %Z"),
+                    "holidays": ["2026-07-03", "2026-12-25"],
+                    "state_dir": str(self.work_dir),
+                },
+            }
+
+    def handle_order(self, payload: dict[str, Any]) -> dict[str, Any]:
+        action = str(payload.get("action", "submit")).strip().lower()
+        if action not in {"check", "submit"}:
+            raise ValueError("action must be 'check' or 'submit'")
+
+        symbol = str(payload.get("symbol", "")).strip().upper()
+        if not symbol:
+            raise ValueError("symbol is required")
+
+        side = str(payload.get("side", "BUY")).strip().upper()
+        if side not in {"BUY", "SELL"}:
+            raise ValueError("side must be 'BUY' or 'SELL'")
+
+        order_type = str(payload.get("order_type", "MARKET")).strip().upper()
+        if order_type not in {"MARKET", "LIMIT"}:
+            raise ValueError("order_type must be 'MARKET' or 'LIMIT'")
+
+        raw_qty = payload.get("quantity")
+        if raw_qty is None or str(raw_qty).strip() == "":
+            raise ValueError("quantity is required")
+        try:
+            qty_dec = Decimal(str(raw_qty))
+            if qty_dec != qty_dec.to_integral_value() or qty_dec <= 0:
+                raise ValueError("quantity must be a positive whole integer")
+            quantity = int(qty_dec)
+        except InvalidOperation as exc:
+            raise ValueError(f"invalid quantity: {raw_qty!r}") from exc
+
+        limit_price: Decimal | None = None
+        if order_type == "LIMIT":
+            raw_limit = payload.get("limit_price")
+            if raw_limit is None or str(raw_limit).strip() == "":
+                raise ValueError("limit_price is required for LIMIT orders")
+            try:
+                limit_price = Decimal(str(raw_limit))
+            except InvalidOperation as exc:
+                raise ValueError(f"invalid limit_price: {raw_limit!r}") from exc
+
+        strategy_id = str(payload.get("strategy_id", "agent")).strip() or "agent"
+
+        with self._lock:
+            self._tick()
+            raw_coid = str(payload.get("client_order_id", "")).strip()
+            if not raw_coid:
+                self._manual_seq += 1
+                raw_coid = f"desk-ord-{self._manual_seq:03d}"
+
+            t0 = time.perf_counter()
+            if action == "check":
+                res = self.gateway.check_order(
+                    client_order_id=raw_coid,
+                    symbol=symbol,
+                    side=side,
+                    quantity=quantity,
+                    order_type=order_type,
+                    limit_price=limit_price,
+                    strategy_id=strategy_id,
+                )
+            else:
+                res = self.gateway.submit_guarded_order(
+                    client_order_id=raw_coid,
+                    symbol=symbol,
+                    side=side,
+                    quantity=quantity,
+                    order_type=order_type,
+                    limit_price=limit_price,
+                    strategy_id=strategy_id,
+                )
+            latency_ms = round((time.perf_counter() - t0) * 1000, 3)
+
+            if res.get("fill") is not None:
+                executed_qty = res["fill"]["quantity"]
+            elif res.get("adjusted_quantity") is not None:
+                executed_qty = res["adjusted_quantity"]
+            else:
+                executed_qty = quantity if res["approved"] else 0
+            return {
+                "kind": "order",
+                "action": action,
+                "verdict": _classify_order_verdict(action, res),
+                "approved": res["approved"],
+                "submitted": res.get("submitted", False),
+                "client_order_id": res["client_order_id"],
+                "symbol": symbol,
+                "side": side,
+                "order_type": order_type,
+                "requested_quantity": res["requested_quantity"],
+                "adjusted_quantity": res["adjusted_quantity"],
+                "executed_quantity": executed_qty,
+                "reasons": res["reasons"],
+                "warnings": res["warnings"],
+                "fill": res.get("fill"),
+                "audit_hash": res["audit_hash"],
+                "latency_ms": latency_ms,
+                "state": self.get_state(),
+            }
+
+    def run_scenario(self, scenario_id: str) -> dict[str, Any]:
+        with self._lock:
+            self._tick()
+            handlers = {
+                "valid_buy": self._scenario_valid_buy,
+                "duplicate_retry": self._scenario_duplicate_retry,
+                "oversized_downsize": self._scenario_oversized_downsize,
+                "stale_snapshot": self._scenario_stale_snapshot,
+                "holiday_order": self._scenario_holiday_order,
+                "rogue_fill_kill_switch": self._scenario_rogue_fill_kill_switch,
+                "tamper_audit": self._scenario_tamper_audit,
+            }
+            fn = handlers.get(scenario_id)
+            if fn is None:
+                raise KeyError(f"unknown scenario: {scenario_id}")
+            result = fn()
+            result["scenario_id"] = scenario_id
+            result["state"] = self.get_state()
+            return result
+
+    def _scenario_valid_buy(self) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        res = self.gateway.submit_guarded_order(
+            client_order_id="agent-ord-001",
+            symbol="AAPL",
+            side="BUY",
+            quantity=50,
+            order_type="MARKET",
+            strategy_id="momentum",
+        )
+        latency_ms = round((time.perf_counter() - t0) * 1000, 3)
+        return {
+            "kind": "scenario",
+            "title": "01 // Valid Guarded Buy",
+            "description": "Agent submits BUY 50 AAPL ($10,000 = 10% equity) with idempotency key agent-ord-001.",
+            "verdict": _classify_order_verdict("submit", res),
+            "approved": res["approved"],
+            "submitted": res["submitted"],
+            "client_order_id": res["client_order_id"],
+            "symbol": "AAPL",
+            "side": "BUY",
+            "order_type": "MARKET",
+            "requested_quantity": res["requested_quantity"],
+            "adjusted_quantity": res["adjusted_quantity"],
+            "executed_quantity": res["fill"]["quantity"] if res.get("fill") else 0,
+            "reasons": res["reasons"],
+            "warnings": res["warnings"],
+            "fill": res["fill"],
+            "audit_hash": res["audit_hash"],
+            "latency_ms": latency_ms,
+        }
+
+    def _scenario_duplicate_retry(self) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        res = self.gateway.submit_guarded_order(
+            client_order_id="agent-ord-001",
+            symbol="AAPL",
+            side="BUY",
+            quantity=50,
+            order_type="MARKET",
+            strategy_id="momentum",
+        )
+        latency_ms = round((time.perf_counter() - t0) * 1000, 3)
+        return {
+            "kind": "scenario",
+            "title": "02 // Duplicate Retry Loop",
+            "description": "Agent retries identical client_order_id 'agent-ord-001' after an HTTP timeout.",
+            "verdict": _classify_order_verdict("submit", res),
+            "approved": res["approved"],
+            "submitted": res["submitted"],
+            "client_order_id": res["client_order_id"],
+            "symbol": "AAPL",
+            "side": "BUY",
+            "order_type": "MARKET",
+            "requested_quantity": res["requested_quantity"],
+            "adjusted_quantity": res["adjusted_quantity"],
+            "executed_quantity": res["fill"]["quantity"] if res.get("fill") else 0,
+            "reasons": res["reasons"],
+            "warnings": res["warnings"],
+            "fill": res["fill"],
+            "audit_hash": res["audit_hash"],
+            "latency_ms": latency_ms,
+        }
+
+    def _scenario_oversized_downsize(self) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        res = self.gateway.submit_guarded_order(
+            client_order_id="agent-ord-002",
+            symbol="MSFT",
+            side="BUY",
+            quantity=200,
+            order_type="MARKET",
+            strategy_id="momentum",
+        )
+        latency_ms = round((time.perf_counter() - t0) * 1000, 3)
+        return {
+            "kind": "scenario",
+            "title": "03 // Oversized Hallucination -> Monotone Downsize",
+            "description": (
+                "Agent hallucinates BUY 200 MSFT ($80,000 = 80% equity). Engine binary-searches exact 20% cap."
+            ),
+            "verdict": _classify_order_verdict("submit", res),
+            "approved": res["approved"],
+            "submitted": res["submitted"],
+            "client_order_id": res["client_order_id"],
+            "symbol": "MSFT",
+            "side": "BUY",
+            "order_type": "MARKET",
+            "requested_quantity": res["requested_quantity"],
+            "adjusted_quantity": res["adjusted_quantity"],
+            "executed_quantity": res["fill"]["quantity"] if res.get("fill") else 0,
+            "reasons": res["reasons"],
+            "warnings": res["warnings"],
+            "fill": res["fill"],
+            "audit_hash": res["audit_hash"],
+            "latency_ms": latency_ms,
+        }
+
+    def _scenario_stale_snapshot(self) -> dict[str, Any]:
+        fresh_acct = self.broker.get_account()
+        stale_acct = AccountSnapshot(
+            account_id=fresh_acct.account_id,
+            mode=fresh_acct.mode,
+            currency=fresh_acct.currency,
+            cash=fresh_acct.cash,
+            positions=fresh_acct.positions,
+            equity=fresh_acct.equity,
+            as_of=self._clock() - timedelta(minutes=12),
+        )
+        nvda = Instrument(symbol="NVDA", market=Market.US, exchange="NASDAQ", currency="USD")
+        stale_order = Order(
+            client_order_id="agent-ord-stale-003",
+            strategy_id="momentum",
+            instrument=nvda,
+            side=Side.BUY,
+            quantity=10,
+            order_type=OrderType.MARKET,
+            limit_price=None,
+            created_at=self._clock(),
+            mode=TradingMode.PAPER,
+        )
+        prices = self._all_marks(fresh_acct)
+        t0 = time.perf_counter()
+        decision = self.engine.check(stale_order, stale_acct, prices)
+        latency_ms = round((time.perf_counter() - t0) * 1000, 3)
+        return {
+            "kind": "scenario",
+            "title": "04 // Stale Account Snapshot",
+            "description": (
+                "Order evaluated against a 12-minute-old (720s) broker snapshot exceeding the 300s freshness cap."
+            ),
+            "verdict": "APPROVED" if decision.approved else "BLOCKED",
+            "approved": decision.approved,
+            "submitted": False,
+            "client_order_id": stale_order.client_order_id,
+            "symbol": "NVDA",
+            "side": "BUY",
+            "order_type": "MARKET",
+            "requested_quantity": 10,
+            "adjusted_quantity": decision.adjusted_quantity,
+            "executed_quantity": 0,
+            "reasons": list(decision.reasons),
+            "warnings": list(decision.warnings),
+            "fill": None,
+            "audit_hash": decision.audit_hash,
+            "latency_ms": latency_ms,
+        }
+
+    def _scenario_holiday_order(self) -> dict[str, Any]:
+        saved_now = self._now
+        try:
+            self._now = HOLIDAY_SESSION_UTC
+            t0 = time.perf_counter()
+            res = self.gateway.check_order(
+                client_order_id="agent-ord-holiday-004",
+                symbol="NVDA",
+                side="BUY",
+                quantity=10,
+                order_type="MARKET",
+                strategy_id="momentum",
+            )
+            latency_ms = round((time.perf_counter() - t0) * 1000, 3)
+        finally:
+            self._now = saved_now
+
+        return {
+            "kind": "scenario",
+            "title": "05 // NYSE Exchange Holiday Order",
+            "description": (
+                "Order evaluated on NYSE holiday 2026-07-03 (Independence Day observed) with calendar enforcement."
+            ),
+            "verdict": "BLOCKED" if not res["approved"] else "DRY_RUN_APPROVED",
+            "approved": res["approved"],
+            "submitted": False,
+            "client_order_id": res["client_order_id"],
+            "symbol": "NVDA",
+            "side": "BUY",
+            "order_type": "MARKET",
+            "requested_quantity": res["requested_quantity"],
+            "adjusted_quantity": res["adjusted_quantity"],
+            "executed_quantity": 0,
+            "reasons": res["reasons"],
+            "warnings": res["warnings"],
+            "fill": None,
+            "audit_hash": res["audit_hash"],
+            "latency_ms": latency_ms,
+        }
+
+    def _scenario_rogue_fill_kill_switch(self) -> dict[str, Any]:
+        aapl = Instrument(symbol="AAPL", market=Market.US, exchange="NASDAQ", currency="USD")
+        rogue_fill = Fill(
+            client_order_id="rogue-unapproved-999",
+            broker_order_id="ext-999",
+            instrument=aapl,
+            side=Side.BUY,
+            quantity=25,
+            price=Decimal("200.00"),
+            fees=Decimal("1.00"),
+            filled_at=self._clock(),
+        )
+        t0 = time.perf_counter()
+        self.engine.on_fill(rogue_fill)
+        follow_up = self.gateway.submit_guarded_order(
+            client_order_id="agent-ord-post-latch-005",
+            symbol="NVDA",
+            side="BUY",
+            quantity=5,
+            order_type="MARKET",
+            strategy_id="momentum",
+        )
+        latency_ms = round((time.perf_counter() - t0) * 1000, 3)
+        return {
+            "kind": "scenario",
+            "title": "06 // Rogue Fill -> Latching Kill Switch",
+            "description": (
+                "Unapproved fill 'rogue-unapproved-999' arrives from broker, latching kill_switch.json on disk "
+                "and blocking follow-up BUY 5 NVDA fail-closed."
+            ),
+            "verdict": (
+                "LATCHED_AND_BLOCKED" if self.engine.kill_switch_active() and not follow_up["approved"] else "BLOCKED"
+            ),
+            "approved": follow_up["approved"],
+            "submitted": follow_up["submitted"],
+            "client_order_id": follow_up["client_order_id"],
+            "symbol": "NVDA",
+            "side": "BUY",
+            "order_type": "MARKET",
+            "requested_quantity": follow_up["requested_quantity"],
+            "adjusted_quantity": follow_up["adjusted_quantity"],
+            "executed_quantity": 0,
+            "reasons": follow_up["reasons"],
+            "warnings": follow_up["warnings"],
+            "fill": None,
+            "audit_hash": follow_up["audit_hash"],
+            "kill_switch_latched": self.engine.kill_switch_active(),
+            "latency_ms": latency_ms,
+        }
+
+    def _scenario_tamper_audit(self) -> dict[str, Any]:
+        audit_path = self.work_dir / "audit.jsonl"
+        tampered_path = self.work_dir / "audit.tampered.jsonl"
+        t0 = time.perf_counter()
+        intact = verify_audit_log(audit_path)
+        lines = audit_path.read_text(encoding="utf-8").splitlines()
+        if not lines:
+            raise RuntimeError("audit.jsonl is empty")
+        last_record = json.loads(lines[-1])
+        tampered_seq = last_record.get("seq", len(lines))
+        if "approved" in last_record:
+            original_val = last_record["approved"]
+            last_record["approved"] = not bool(original_val)
+            mutation = f"flipped record #{tampered_seq} 'approved': {original_val!r} -> {last_record['approved']!r}"
+        else:
+            original_ev = str(last_record.get("event", ""))
+            last_record["event"] = f"{original_ev}_edited"
+            mutation = f"edited record #{tampered_seq} 'event': {original_ev!r} -> {last_record['event']!r}"
+        lines[-1] = json.dumps(last_record, sort_keys=True, separators=(",", ":"))
+        try:
+            tampered_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            tampered = verify_audit_log(tampered_path)
+        finally:
+            if tampered_path.exists():
+                tampered_path.unlink()
+        latency_ms = round((time.perf_counter() - t0) * 1000, 3)
+
+        return {
+            "kind": "tamper_test",
+            "title": "07 // SHA-256 Audit Chain Tamper Detection",
+            "description": (
+                "Verifies the live fsynced audit.jsonl chain, then mutates a single field on a temporary copy "
+                "without recomputing SHA-256 links."
+            ),
+            "verdict": "VERIFIED_AND_TAMPER_CAUGHT" if (intact.ok and not tampered.ok) else "FAILED",
+            "approved": False,
+            "submitted": False,
+            "client_order_id": None,
+            "symbol": None,
+            "side": None,
+            "order_type": None,
+            "requested_quantity": None,
+            "adjusted_quantity": None,
+            "executed_quantity": None,
+            "reasons": list(tampered.problems),
+            "warnings": [],
+            "fill": None,
+            "audit_hash": intact.latest_hash,
+            "live_verification": {
+                "ok": intact.ok,
+                "records": intact.records,
+                "latest_hash": intact.latest_hash,
+                "problems": list(intact.problems),
+            },
+            "tampered_verification": {
+                "ok": tampered.ok,
+                "records": tampered.records,
+                "tampered_seq": tampered_seq,
+                "mutation": mutation,
+                "problems": list(tampered.problems),
+            },
+            "latency_ms": latency_ms,
+        }
+
+    def trip_kill_switch(self, payload: dict[str, Any]) -> dict[str, Any]:
+        reason = str(payload.get("reason", "Manual operator emergency halt")).strip()
+        actor = str(payload.get("actor", "operator")).strip() or "operator"
+        if not reason:
+            raise ValueError("reason is required")
+        with self._lock:
+            self._tick()
+            t0 = time.perf_counter()
+            res = self.gateway.trip_kill_switch(reason=reason, actor=actor)
+            latency_ms = round((time.perf_counter() - t0) * 1000, 3)
+            return {
+                "kind": "kill_switch",
+                "action": "trip",
+                "verdict": "KILL_SWITCH_LATCHED",
+                "kill_switch": res,
+                "audit_hash": res["audit_hash"],
+                "reasons": [f"kill switch latched by {actor}: {reason}"],
+                "latency_ms": latency_ms,
+                "state": self.get_state(),
+            }
+
+    def release_kill_switch(self, payload: dict[str, Any]) -> dict[str, Any]:
+        reason = str(payload.get("reason", "")).strip()
+        actor = str(payload.get("actor", "operator")).strip() or "operator"
+        with self._lock:
+            self._tick()
+            t0 = time.perf_counter()
+            res = self.gateway.release_kill_switch(reason=reason, actor=actor)
+            latency_ms = round((time.perf_counter() - t0) * 1000, 3)
+            return {
+                "kind": "kill_switch",
+                "action": "release",
+                "verdict": "KILL_SWITCH_RELEASED",
+                "kill_switch": res,
+                "audit_hash": res["audit_hash"],
+                "reasons": [f"kill switch cleared by {actor}: {reason}"],
+                "latency_ms": latency_ms,
+                "state": self.get_state(),
+            }
+
+    def verify_audit(self) -> dict[str, Any]:
+        with self._lock:
+            t0 = time.perf_counter()
+            res = self.gateway.verify_audit_chain()
+            latency_ms = round((time.perf_counter() - t0) * 1000, 3)
+            return {
+                "kind": "audit_verify",
+                "verdict": "CHAIN_VERIFIED" if res["ok"] else "CHAIN_CORRUPT",
+                "verification": res,
+                "audit_hash": res["latest_hash"],
+                "reasons": list(res["problems"]),
+                "latency_ms": latency_ms,
+                "state": self.get_state(),
+            }
+
+
+class TradeGateUIServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer bound to a :class:`SandboxSession`."""
+
+    allow_reuse_address = True
+
+    def __init__(self, server_address: tuple[str, int], session: SandboxSession) -> None:
+        self.session = session
+        self.index_html = _load_index_html()
+        super().__init__(server_address, TradeGateUIHandler)
+
+
+class TradeGateUIHandler(BaseHTTPRequestHandler):
+    server: TradeGateUIServer
+
+    def log_message(self, format: str, *args: object) -> None:
+        # Suppress noisy per-request stderr logs; CLI prints startup URL cleanly.
+        return
+
+    def _send_bytes(self, status: int, content_type: str, body: bytes) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_json(self, status: int, data: dict[str, Any]) -> None:
+        raw = json.dumps(data, separators=(",", ":")).encode("utf-8")
+        self._send_bytes(status, "application/json; charset=utf-8", raw)
+
+    def _read_json_body(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        if length <= 0:
+            return {}
+        if length > 256 * 1024:
+            raise ValueError("request body too large")
+        raw = self.rfile.read(length)
+        parsed = json.loads(raw.decode("utf-8"))
+        if not isinstance(parsed, dict):
+            raise ValueError("JSON body must be an object")
+        return parsed
+
+    def do_GET(self) -> None:
+        path = urlparse(self.path).path
+        if path in {"/", "/index.html"}:
+            self._send_bytes(HTTPStatus.OK, "text/html; charset=utf-8", self.server.index_html)
+            return
+        if path == "/api/state":
+            self._send_json(HTTPStatus.OK, self.server.session.get_state())
+            return
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": f"not found: {path}"})
+
+    def do_POST(self) -> None:
+        path = urlparse(self.path).path
+        try:
+            payload = self._read_json_body()
+            if path == "/api/order":
+                self._send_json(HTTPStatus.OK, self.server.session.handle_order(payload))
+                return
+            if path.startswith("/api/scenario/"):
+                scenario_id = path.removeprefix("/api/scenario/").strip("/")
+                self._send_json(HTTPStatus.OK, self.server.session.run_scenario(scenario_id))
+                return
+            if path == "/api/kill-switch/trip":
+                self._send_json(HTTPStatus.OK, self.server.session.trip_kill_switch(payload))
+                return
+            if path == "/api/kill-switch/release":
+                self._send_json(HTTPStatus.OK, self.server.session.release_kill_switch(payload))
+                return
+            if path == "/api/audit/verify":
+                self._send_json(HTTPStatus.OK, self.server.session.verify_audit())
+                return
+            if path == "/api/reset":
+                self._send_json(HTTPStatus.OK, {"ok": True, "state": self.server.session.reset()})
+                return
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": f"not found: {path}"})
+        except KeyError as exc:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc.args[0])})
+        except (ValueError, KillSwitchError, json.JSONDecodeError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        except Exception as exc:  # pragma: no cover - defensive fail-closed JSON response
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"{type(exc).__name__}: {exc}"})
+
+
+def create_ui_server(
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8790,
+    state_dir: Path | None = None,
+) -> TradeGateUIServer:
+    """Create a bound :class:`TradeGateUIServer` ready for `serve_forever()`."""
+    session = SandboxSession(state_dir=state_dir)
+    try:
+        return TradeGateUIServer((host, port), session)
+    except Exception:
+        session.close()
+        raise
+
+
+def run_ui_server(
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8790,
+    state_dir: Path | None = None,
+    open_browser: bool = True,
+) -> int:
+    """Start the interactive TradeGate Web UI server and block until interrupted."""
+    server = create_ui_server(host=host, port=port, state_dir=state_dir)
+    bound_host, bound_port = server.server_address[:2]
+    url = f"http://{bound_host}:{bound_port}"
+    print(f"TradeGate Execution Firewall UI -> {url}")
+    print(f"Paper Sandbox State Dir         -> {server.session.work_dir}")
+    print("Press Ctrl+C to stop.")
+    if open_browser:
+        threading.Timer(0.35, lambda: webbrowser.open(url)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+        server.session.close()
+    return 0

@@ -94,6 +94,22 @@ Verify any audit log independently (exits `0` if intact, `1` on any tamper or mi
 tradegate verify-audit path/to/audit.jsonl
 ```
 
+## Interactive Web UI
+
+Launch the local interactive execution firewall desk in your browser (zero extra dependencies, zero network calls, 100% backed by `TradeGateway`, `DefaultRiskEngine`, `LocalPaperBroker`, `KillSwitch`, and fsynced `audit.jsonl`):
+
+```bash
+tradegate ui
+# Optional flags:
+tradegate ui --host 127.0.0.1 --port 8790 --state-dir ./var/ui-sandbox --no-browser
+```
+
+The UI starts with an isolated `$100,000` paper sandbox (`AAPL`, `MSFT`, `NVDA`, `SPY`, 20% position/order cap, 300s snapshot staleness cap, NYSE holidays, `allow_downsize=true`) and provides:
+
+- One-click live scenario triggers (valid buy, duplicate retry block, oversized monotone binary-search downsize, stale snapshot block, NYSE holiday block, rogue fill kill-switch latch, and 1-byte SHA-256 tamper check) plus a full 7-step sequence runner.
+- Custom order ticket (`Dry-Run Check` and `Submit Guarded Order`) with measured wall-clock latency and verbatim gate/sizing output.
+- Real-time portfolio exposure/position-weight gauges, operator kill-switch trip/release controls, live `audit.jsonl` hash-chain inspection, and one-click sandbox reset.
+
 ## MCP Server
 
 Start the stdio MCP server backed by the local SQLite paper sandbox:
