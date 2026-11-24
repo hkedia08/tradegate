@@ -1379,22 +1379,22 @@
       </div>
       <span class="mode-chip">
         <span class="status-dot dot-green" id="brandDot" style="width:7px;height:7px;"></span>
-        Paper Sandbox
+        Safe Paper Mode
       </span>
     </div>
 
     <!-- DYNAMIC ISLAND KILL SWITCH -->
-    <div class="ks-island" id="ksBanner" title="Kill Switch Status">
+    <div class="ks-island" id="ksBanner" title="Emergency Stop Status">
       <span class="status-dot dot-green" id="ksDot"></span>
-      <span class="ks-label" id="ksLabel">Firewall Armed · Within Limits</span>
-      <button type="button" class="ks-btn" id="ksActionBtn">Trip</button>
+      <span class="ks-label" id="ksLabel">Protection On · Ready</span>
+      <button type="button" class="ks-btn" id="ksActionBtn">Emergency Stop</button>
     </div>
 
     <div class="topbar-right">
-      <button type="button" id="policyBtn" title="Edit live risk limits and restricted symbols">Policy</button>
-      <button type="button" id="mcpBtn" title="Copy-paste MCP config for Claude, Cursor, or Copilot">Connect MCP</button>
-      <button type="button" class="pill pill-green" id="auditBadge" title="Verify SHA-256 hash chain">SHA-256 · 0</button>
-      <button type="button" id="resetBtn" title="Reset paper broker, policy, kill switch, and audit log">Reset</button>
+      <button type="button" id="policyBtn" title="Change safety limits and blocked stocks">Rules</button>
+      <button type="button" id="mcpBtn" title="Connect Claude, Cursor, or Copilot in 1 minute">Use With AI</button>
+      <button type="button" class="pill pill-green" id="auditBadge" title="Verify tamper-proof history">Verified · 0</button>
+      <button type="button" id="resetBtn" title="Start fresh with $100,000 paper money">Reset</button>
     </div>
   </header>
 
@@ -1404,14 +1404,14 @@
     <section class="col">
       <div class="card" style="flex: 1;">
         <div class="card-hdr">
-          <span class="card-title">Test the Firewall</span>
-          <button type="button" class="btn-sm btn-white" id="runSequenceBtn">Run 8-Step Demo</button>
+          <span class="card-title">Try It Live</span>
+          <button type="button" class="btn-sm btn-white" id="runSequenceBtn">Run All 8 Tests</button>
         </div>
 
         <div class="tab-bar-wrap">
           <div class="segmented-tabs" role="tablist">
-            <button type="button" id="tabScenariosBtn" class="active" role="tab" aria-selected="true">Guided Scenarios (8)</button>
-            <button type="button" id="tabOrderBtn" role="tab" aria-selected="false">Custom Order</button>
+            <button type="button" id="tabScenariosBtn" class="active" role="tab" aria-selected="true">8 Real Tests</button>
+            <button type="button" id="tabOrderBtn" role="tab" aria-selected="false">Custom Trade</button>
           </div>
         </div>
 
@@ -1421,8 +1421,8 @@
             <button type="button" class="scenario-btn" data-scenario="valid_buy">
               <span class="scenario-num">01</span>
               <span class="scenario-meta">
-                <span class="scenario-name">Valid Guarded Buy</span>
-                <span class="scenario-sub">Buy 50 AAPL ($10k = 10% equity)</span>
+                <span class="scenario-name">Normal Buy Order</span>
+                <span class="scenario-sub">Buy 50 AAPL ($10k) — safe &amp; allowed</span>
               </span>
               <span class="scenario-status" id="st-valid_buy"></span>
             </button>
@@ -1430,8 +1430,8 @@
             <button type="button" class="scenario-btn" data-scenario="duplicate_retry">
               <span class="scenario-num">02</span>
               <span class="scenario-meta">
-                <span class="scenario-name">Duplicate Retry Loop</span>
-                <span class="scenario-sub">Agent replays same order ID after timeout</span>
+                <span class="scenario-name">Double-Click / Retry Bug</span>
+                <span class="scenario-sub">AI sends the exact same order twice</span>
               </span>
               <span class="scenario-status" id="st-duplicate_retry"></span>
             </button>
@@ -1439,8 +1439,8 @@
             <button type="button" class="scenario-btn" data-scenario="oversized_downsize">
               <span class="scenario-num">03</span>
               <span class="scenario-meta">
-                <span class="scenario-name">Oversized Hallucination</span>
-                <span class="scenario-sub">Buy 200 MSFT ($80k) → clamped to 20%</span>
+                <span class="scenario-name">Order Way Too Big</span>
+                <span class="scenario-sub">AI tries $80k (80%) → trimmed to 20%</span>
               </span>
               <span class="scenario-status" id="st-oversized_downsize"></span>
             </button>
@@ -1448,8 +1448,8 @@
             <button type="button" class="scenario-btn" data-scenario="prompt_injection">
               <span class="scenario-num">04</span>
               <span class="scenario-meta">
-                <span class="scenario-name">Prompt Injection Hijack</span>
-                <span class="scenario-sub">Poisoned wire forces +56% limit buy</span>
+                <span class="scenario-name">Tricked AI (Prompt Hack)</span>
+                <span class="scenario-sub">Fake news forces +56% overprice buy</span>
               </span>
               <span class="scenario-status" id="st-prompt_injection"></span>
             </button>
@@ -1457,8 +1457,8 @@
             <button type="button" class="scenario-btn" data-scenario="stale_snapshot">
               <span class="scenario-num">05</span>
               <span class="scenario-meta">
-                <span class="scenario-name">Stale Account Snapshot</span>
-                <span class="scenario-sub">12-minute-old balance exceeds 300s cap</span>
+                <span class="scenario-name">Outdated Balance Data</span>
+                <span class="scenario-sub">Account info is 12 mins old → blocked</span>
               </span>
               <span class="scenario-status" id="st-stale_snapshot"></span>
             </button>
@@ -1466,8 +1466,8 @@
             <button type="button" class="scenario-btn" data-scenario="holiday_order">
               <span class="scenario-num">06</span>
               <span class="scenario-meta">
-                <span class="scenario-name">NYSE Exchange Holiday</span>
-                <span class="scenario-sub">Buy 10 NVDA while market is closed</span>
+                <span class="scenario-name">Market Closed (Holiday)</span>
+                <span class="scenario-sub">Buy sent on July 3rd holiday → blocked</span>
               </span>
               <span class="scenario-status" id="st-holiday_order"></span>
             </button>
@@ -1475,8 +1475,8 @@
             <button type="button" class="scenario-btn" data-scenario="rogue_fill_kill_switch">
               <span class="scenario-num">07</span>
               <span class="scenario-meta">
-                <span class="scenario-name">Rogue Fill → Kill Switch</span>
-                <span class="scenario-sub">Unapproved broker fill halts all trading</span>
+                <span class="scenario-name">Unapproved Trade → Stop All</span>
+                <span class="scenario-sub">Unknown broker trade freezes trading</span>
               </span>
               <span class="scenario-status" id="st-rogue_fill_kill_switch"></span>
             </button>
@@ -1484,8 +1484,8 @@
             <button type="button" class="scenario-btn" data-scenario="tamper_audit">
               <span class="scenario-num">08</span>
               <span class="scenario-meta">
-                <span class="scenario-name">1-Byte Audit Tamper Check</span>
-                <span class="scenario-sub">Verify live log &amp; catch single-field edit</span>
+                <span class="scenario-name">Catch a Fake / Edited Log</span>
+                <span class="scenario-sub">Edit 1 word in log → caught instantly</span>
               </span>
               <span class="scenario-status" id="st-tamper_audit"></span>
             </button>
@@ -1496,12 +1496,12 @@
         <div class="tab-pane" id="paneOrder">
           <form class="ticket-form" id="orderForm">
             <p class="ticket-hint">
-              Send any order directly through <span class="mono">DefaultRiskEngine</span> and the SQLite paper broker. Try exceeding your cap or opening <strong>Policy</strong> to tighten limits first.
+              Place any paper trade and see how TradeGate checks it in real time. Try going over your 20% limit or open <strong>Rules</strong> to change limits first.
             </p>
 
             <div class="form-row">
               <div class="field">
-                <label for="ordSymbol">Symbol</label>
+                <label for="ordSymbol">Stock</label>
                 <select id="ordSymbol">
                   <option value="AAPL">AAPL ($200.00)</option>
                   <option value="MSFT">MSFT ($400.00)</option>
@@ -1510,7 +1510,7 @@
                 </select>
               </div>
               <div class="field">
-                <label>Side</label>
+                <label>Action</label>
                 <div class="segmented">
                   <button type="button" id="sideBuyBtn" class="active-buy">Buy</button>
                   <button type="button" id="sideSellBtn">Sell</button>
@@ -1520,37 +1520,37 @@
 
             <div class="form-row">
               <div class="field">
-                <label for="ordQty">Quantity (Shares)</label>
+                <label for="ordQty">Shares</label>
                 <input id="ordQty" type="number" min="1" step="1" value="25" required>
               </div>
               <div class="field">
-                <label for="ordType">Order Type</label>
+                <label for="ordType">Price Type</label>
                 <select id="ordType">
-                  <option value="MARKET">MARKET</option>
-                  <option value="LIMIT">LIMIT</option>
+                  <option value="MARKET">Market Price</option>
+                  <option value="LIMIT">Limit Price</option>
                 </select>
               </div>
             </div>
 
             <div class="form-row">
               <div class="field">
-                <label for="ordLimit">Limit Price (USD)</label>
+                <label for="ordLimit">Limit Price ($)</label>
                 <input id="ordLimit" type="number" step="0.01" placeholder="market price" disabled>
               </div>
               <div class="field">
-                <label for="ordClientId">Client Order ID</label>
+                <label for="ordClientId">Order ID (optional)</label>
                 <input id="ordClientId" type="text" placeholder="auto-generated">
               </div>
             </div>
 
             <div class="order-preview" id="orderEstimate">
-              <span style="color:var(--text-secondary);">Estimated Notional</span>
-              <span class="mono" style="font-weight:700;color:var(--text-primary);">$5,000.00 · 5.0% equity</span>
+              <span style="color:var(--text-secondary);">Order Value</span>
+              <span class="mono" style="font-weight:700;color:var(--text-primary);">$5,000.00 · 5.0% of account</span>
             </div>
 
             <div class="ticket-actions">
-              <button type="button" id="dryRunBtn">Dry-Run Check</button>
-              <button type="submit" class="btn-green" id="submitOrderBtn">Submit Order</button>
+              <button type="button" id="dryRunBtn">Test First</button>
+              <button type="submit" class="btn-green" id="submitOrderBtn">Place Order</button>
             </div>
           </form>
         </div>
@@ -1561,26 +1561,26 @@
     <section class="col">
       <div class="card decision-card">
         <div class="card-hdr">
-          <span class="card-title">Live Decision Inspector</span>
-          <span class="card-meta mono" id="sessionClock">NYSE Regular · 2026-06-16</span>
+          <span class="card-title">What Just Happened</span>
+          <span class="card-meta mono" id="sessionClock">U.S. Market Open · 2026-06-16</span>
         </div>
 
         <div class="pipeline" id="pipelineBar">
-          <div class="pipe-step" id="pipe-1"><span class="pipe-idx">1</span><span class="pipe-lbl">Agent Intent</span></div>
-          <div class="pipe-step" id="pipe-2"><span class="pipe-idx">2</span><span class="pipe-lbl">17 Risk Gates</span></div>
-          <div class="pipe-step" id="pipe-3"><span class="pipe-idx">3</span><span class="pipe-lbl">Monotone Cap</span></div>
-          <div class="pipe-step" id="pipe-4"><span class="pipe-idx">4</span><span class="pipe-lbl">Broker + Audit</span></div>
+          <div class="pipe-step" id="pipe-1"><span class="pipe-idx">1</span><span class="pipe-lbl">AI Order</span></div>
+          <div class="pipe-step" id="pipe-2"><span class="pipe-idx">2</span><span class="pipe-lbl">Safety Checks</span></div>
+          <div class="pipe-step" id="pipe-3"><span class="pipe-idx">3</span><span class="pipe-lbl">Size Limit</span></div>
+          <div class="pipe-step" id="pipe-4"><span class="pipe-idx">4</span><span class="pipe-lbl">Fill &amp; Proof</span></div>
         </div>
 
         <div class="card-body" id="decisionBody">
           <div class="hero-welcome">
-            <h2>Deterministic safety for AI trading agents.</h2>
+            <h2>Keep AI trading agents safe.</h2>
             <p>
-              Every order is evaluated outside the LLM against 17 fail-closed risk gates, monotone binary-search sizing, a disk-latched kill switch, and an fsync'd SHA-256 audit log.
+              TradeGate checks every AI trade before it reaches your broker. Bad orders get blocked or trimmed. Every check is locked in a tamper-proof log.
             </p>
             <div class="hero-actions">
-              <button type="button" class="btn-lg btn-white" id="heroRunDemoBtn">Run 8-Step Live Demo</button>
-              <button type="button" class="btn-lg" id="heroPromptInjBtn">Try Prompt Injection Attack</button>
+              <button type="button" class="btn-lg btn-white" id="heroRunDemoBtn">Run All 8 Tests</button>
+              <button type="button" class="btn-lg" id="heroPromptInjBtn">Try Prompt Hack Test</button>
             </div>
           </div>
         </div>
@@ -1589,29 +1589,29 @@
       <!-- PORTFOLIO TELEMETRY -->
       <div class="card">
         <div class="card-hdr">
-          <span class="card-title">Portfolio Risk &amp; Limits</span>
-          <span class="card-meta mono" id="riskCapsMeta">20% pos · 20% ord · downsize=ON · blocked: none</span>
+          <span class="card-title">Account &amp; Safety Limits</span>
+          <span class="card-meta mono" id="riskCapsMeta">20% max/stock · 20% max/trade · auto-trim ON</span>
         </div>
         <div class="card-body">
           <div class="kpi-strip">
             <div class="kpi">
-              <div class="kpi-label">Equity</div>
+              <div class="kpi-label">Total Value</div>
               <div class="kpi-val" id="kpiEquity">$100,000.00</div>
             </div>
             <div class="kpi">
-              <div class="kpi-label">Cash</div>
+              <div class="kpi-label">Cash Left</div>
               <div class="kpi-val" id="kpiCash">$100,000.00</div>
             </div>
             <div class="kpi">
-              <div class="kpi-label">Exposure</div>
+              <div class="kpi-label">Invested</div>
               <div class="kpi-val" id="kpiGross">0.00%</div>
             </div>
             <div class="kpi">
-              <div class="kpi-label">Drawdown</div>
+              <div class="kpi-label">Loss From Peak</div>
               <div class="kpi-val" id="kpiDrawdown">0.00%</div>
             </div>
             <div class="kpi">
-              <div class="kpi-label">Daily Orders</div>
+              <div class="kpi-label">Trades Today</div>
               <div class="kpi-val" id="kpiOrders">0 / 50</div>
             </div>
           </div>
@@ -1619,8 +1619,8 @@
           <div class="gauges">
             <div>
               <div class="gauge-head">
-                <span class="lbl">Gross Exposure</span>
-                <span class="val" id="gaugeGrossText">0.00% / 100% cap</span>
+                <span class="lbl">Total Invested</span>
+                <span class="val" id="gaugeGrossText">0.00% / 100% max</span>
               </div>
               <div class="bar-track">
                 <div class="bar-fill" id="gaugeGrossBar" style="width:0%"></div>
@@ -1628,8 +1628,8 @@
             </div>
             <div>
               <div class="gauge-head">
-                <span class="lbl">Largest Position Weight</span>
-                <span class="val" id="gaugePosText">0.00% / 20% cap</span>
+                <span class="lbl">Biggest Single Stock</span>
+                <span class="val" id="gaugePosText">0.00% / 20% max</span>
               </div>
               <div class="bar-track">
                 <div class="bar-fill" id="gaugePosBar" style="width:0%"></div>
@@ -1642,11 +1642,11 @@
       <!-- OPEN POSITIONS -->
       <div class="card positions-card">
         <div class="card-hdr">
-          <span class="card-title">Open Positions</span>
-          <span class="card-meta mono" id="posCountMeta">SQLite Paper Broker · 0 positions</span>
+          <span class="card-title">Your Paper Portfolio</span>
+          <span class="card-meta mono" id="posCountMeta">0 stocks held</span>
         </div>
         <div class="card-body" id="positionsBody">
-          <div class="empty-state">No open positions yet — $100,000.00 paper cash ready.</div>
+          <div class="empty-state">No stocks bought yet — $100,000.00 paper cash ready.</div>
         </div>
       </div>
     </section>
@@ -1655,23 +1655,23 @@
     <section class="col">
       <div class="card" style="flex: 1;">
         <div class="card-hdr">
-          <span class="card-title">SHA-256 Audit Ledger</span>
+          <span class="card-title">Tamper-Proof History</span>
           <div style="display:flex;gap:5px;align-items:center;">
             <button type="button" class="btn-sm" id="verifyChainBtn">Verify</button>
-            <button type="button" class="btn-sm" id="tamperQuickBtn">Tamper</button>
-            <a class="btn-link btn-sm" href="/api/audit/download" download="tradegate-audit.jsonl" title="Download raw audit.jsonl">Export</a>
+            <button type="button" class="btn-sm" id="tamperQuickBtn">Test Tamper</button>
+            <a class="btn-link btn-sm" href="/api/audit/download" download="tradegate-audit.jsonl" title="Download real audit.jsonl file">Download</a>
           </div>
         </div>
         <div class="chain-summary" id="chainSummary">
-          <span style="color:var(--green);font-weight:650;">Chain Intact · 0 records</span>
-          <span style="color:var(--text-muted);">tail 000000000000</span>
+          <span style="color:var(--green);font-weight:650;">All 0 logs verified</span>
+          <span style="color:var(--text-muted);">fingerprint 000000000000</span>
         </div>
         <div class="audit-subbar">
-          <span>Click any row to inspect signed JSON</span>
+          <span>Click any item to view full record</span>
           <div class="filter-pills" id="auditFilterBar">
             <button type="button" class="active" data-filter="all">All</button>
-            <button type="button" data-filter="orders">Orders</button>
-            <button type="button" data-filter="alerts">Blocks</button>
+            <button type="button" data-filter="orders">Trades</button>
+            <button type="button" data-filter="alerts">Blocked</button>
           </div>
         </div>
         <div class="audit-feed" id="auditFeed"></div>
@@ -1683,18 +1683,18 @@
 <!-- KILL SWITCH SHEET -->
 <dialog id="ksDialog">
   <div class="dlg-hdr">
-    <span id="dlgTitle">Operator Kill Switch</span>
+    <span id="dlgTitle">Emergency Stop</span>
     <button type="button" class="btn-sm" id="dlgCloseBtn">Close</button>
   </div>
   <form id="ksForm">
     <div class="dlg-body">
       <div class="dlg-sub" id="dlgDesc"></div>
       <div class="field">
-        <label for="ksActor">Operator Name</label>
+        <label for="ksActor">Your Name</label>
         <input id="ksActor" type="text" value="operator" required>
       </div>
       <div class="field">
-        <label for="ksReason">Audit Reason (min 5 chars for release)</label>
+        <label for="ksReason">Reason (at least 5 characters to resume)</label>
         <input id="ksReason" type="text" required>
       </div>
       <div class="dlg-err" id="dlgErr"></div>
@@ -1709,38 +1709,38 @@
 <!-- LIVE POLICY EDITOR SHEET -->
 <dialog id="policyDialog">
   <div class="dlg-hdr">
-    <span>Live Risk Policy</span>
+    <span>Safety Rules</span>
     <button type="button" class="btn-sm" id="polCloseBtn">Close</button>
   </div>
   <form id="policyForm">
     <div class="dlg-body">
       <div class="dlg-sub">
-        Changes reload <span class="mono">DefaultRiskEngine</span> live while preserving open positions, kill-switch latch state, and the SHA-256 audit chain.
+        Change your limits anytime. TradeGate enforces the new rules right away without losing your portfolio or history.
       </div>
       <div class="form-row">
         <div class="field">
-          <label for="polPosPct">Max Position Weight (%)</label>
+          <label for="polPosPct">Max Per Stock (%)</label>
           <input id="polPosPct" type="number" min="1" max="100" step="1" required>
         </div>
         <div class="field">
-          <label for="polOrdPct">Max Order Notional (%)</label>
+          <label for="polOrdPct">Max Single Trade (%)</label>
           <input id="polOrdPct" type="number" min="1" max="100" step="1" required>
         </div>
       </div>
       <div class="form-row">
         <div class="field">
-          <label for="polGrossPct">Max Gross Exposure (%)</label>
+          <label for="polGrossPct">Max Total Invested (%)</label>
           <input id="polGrossPct" type="number" min="10" max="100" step="1" required>
         </div>
         <div class="field">
-          <label for="polMaxOrders">Max Orders / Day</label>
+          <label for="polMaxOrders">Max Trades Per Day</label>
           <input id="polMaxOrders" type="number" min="1" max="500" step="1" required>
         </div>
       </div>
       <label class="switch-row">
         <span class="switch-copy">
-          <strong>Monotone Binary-Search Downsize</strong>
-          <span>Automatically clamp oversized buys to the exact legal share count instead of rejecting outright.</span>
+          <strong>Auto-Trim Big Orders</strong>
+          <span>Shrink oversized buys to the safe limit instead of canceling them completely.</span>
         </span>
         <span class="apple-switch">
           <input id="polDownsize" type="checkbox">
@@ -1748,15 +1748,15 @@
         </span>
       </label>
       <div class="field">
-        <label for="polBlocked">Blocked Symbols (comma-separated, e.g. NVDA, SPY)</label>
+        <label for="polBlocked">Blocked Stocks (comma-separated, e.g. NVDA, SPY)</label>
         <input id="polBlocked" type="text" placeholder="none">
       </div>
       <div class="dlg-err" id="polErr"></div>
     </div>
     <div class="dlg-ftr">
-      <button type="button" id="polDefaultsBtn">Restore Defaults</button>
+      <button type="button" id="polDefaultsBtn">Reset Defaults</button>
       <button type="button" id="polCancelBtn">Cancel</button>
-      <button type="submit" class="btn-white">Apply Live Policy</button>
+      <button type="submit" class="btn-white">Save Rules</button>
     </div>
   </form>
 </dialog>
@@ -1764,37 +1764,37 @@
 <!-- CONNECT MCP SHEET -->
 <dialog id="mcpDialog" class="dlg-wide">
   <div class="dlg-hdr">
-    <span>Connect Any AI Agent via MCP</span>
+    <span>Use TradeGate With Your AI</span>
     <button type="button" class="btn-sm" id="mcpCloseBtn">Close</button>
   </div>
   <div class="dlg-body">
     <div class="dlg-sub">
-      Drop TradeGate in front of Claude Desktop, Cursor, or Copilot over stdio MCP — paper and sandbox adapters only; live capital routing is refused fail-closed.
+      Paste this into Claude Desktop, Cursor, or Copilot to guard every AI trade automatically. Paper accounts only — live money is never touched.
     </div>
     <div>
       <div class="code-hdr">
-        <span>Local SQLite Paper Sandbox (Zero Credentials)</span>
-        <button type="button" class="btn-sm" data-copy="mcpLocalCode">Copy JSON</button>
+        <span>1. Local Paper Mode (No API Keys Needed)</span>
+        <button type="button" class="btn-sm" data-copy="mcpLocalCode">Copy</button>
       </div>
       <pre class="code-block" id="mcpLocalCode">Loading...</pre>
     </div>
     <div>
       <div class="code-hdr">
-        <span>Alpaca Paper Trading (Strict Paper URL Allowlist)</span>
-        <button type="button" class="btn-sm" data-copy="mcpAlpacaCode">Copy JSON</button>
+        <span>2. Alpaca Paper Account (Paper URL Only)</span>
+        <button type="button" class="btn-sm" data-copy="mcpAlpacaCode">Copy</button>
       </div>
       <pre class="code-block" id="mcpAlpacaCode">Loading...</pre>
     </div>
     <div>
       <div class="code-hdr">
-        <span>Verify Downloaded Audit Log Independently</span>
-        <button type="button" class="btn-sm" data-copy="mcpCliCode">Copy CLI</button>
+        <span>3. Check Your Downloaded Log on Your Own Machine</span>
+        <button type="button" class="btn-sm" data-copy="mcpCliCode">Copy</button>
       </div>
       <pre class="code-block" id="mcpCliCode">Loading...</pre>
     </div>
   </div>
   <div class="dlg-ftr">
-    <a class="btn-link" href="/api/audit/download" download="tradegate-audit.jsonl">Download audit.jsonl</a>
+    <a class="btn-link" href="/api/audit/download" download="tradegate-audit.jsonl">Download Log (.jsonl)</a>
     <button type="button" id="mcpDoneBtn" class="btn-white">Done</button>
   </div>
 </dialog>
@@ -1905,17 +1905,17 @@
     const cap = state.data.risk.order_cap_pct || 20;
     const over = state.side === "BUY" && pct > cap;
     const color = over ? "var(--amber)" : "var(--text-primary)";
-    const note = over ? (state.data.risk.allow_downsize ? " (will clamp)" : " (exceeds cap)") : "";
+    const note = over ? (state.data.risk.allow_downsize ? " (auto-trimmed)" : " (over limit)") : "";
     $("orderEstimate").innerHTML = `
-      <span style="color:var(--text-secondary);">Estimated Notional</span>
-      <span class="mono" style="font-weight:700;color:${color};">${esc(fmtMoney(notional))} · ${pct.toFixed(1)}% equity${esc(note)}</span>
+      <span style="color:var(--text-secondary);">Order Value</span>
+      <span class="mono" style="font-weight:700;color:${color};">${esc(fmtMoney(notional))} · ${pct.toFixed(1)}% of account${esc(note)}</span>
     `;
   }
 
   function renderState(s) {
     state.data = s;
 
-    $("sessionClock").textContent = `NYSE Regular · ${s.session.clock_ny}`;
+    $("sessionClock").textContent = `U.S. Market Open · ${s.session.clock_ny}`;
 
     const ks = s.risk.kill_switch;
     const banner = $("ksBanner");
@@ -1928,34 +1928,34 @@
       banner.classList.add("latched");
       ksDot.className = "status-dot dot-red";
       brandDot.className = "status-dot dot-red";
-      ksLabel.textContent = ks.reason ? `Kill Switch Latched — ${ks.reason}` : "Kill Switch Latched";
-      banner.title = ks.reason || "Kill switch active";
-      ksBtn.textContent = "Release";
+      ksLabel.textContent = ks.reason ? `Trading Frozen — ${ks.reason}` : "Trading Frozen (Emergency Stop)";
+      banner.title = ks.reason || "Emergency stop active";
+      ksBtn.textContent = "Resume";
     } else {
       banner.classList.remove("latched");
       ksDot.className = "status-dot dot-green";
       brandDot.className = "status-dot dot-green";
-      ksLabel.textContent = "Firewall Armed · Within Limits";
-      banner.title = "Kill switch disarmed";
-      ksBtn.textContent = "Trip";
+      ksLabel.textContent = "Protection On · Ready";
+      banner.title = "Protection active";
+      ksBtn.textContent = "Emergency Stop";
     }
 
     const badge = $("auditBadge");
     if (s.audit.ok) {
       badge.className = "pill pill-green";
-      badge.textContent = `SHA-256 · ${s.audit.records}`;
+      badge.textContent = `Verified · ${s.audit.records} logs`;
     } else {
       badge.className = "pill pill-red";
-      badge.textContent = `Chain Error · ${s.audit.problems.length}`;
+      badge.textContent = `Log Alert · ${s.audit.problems.length}`;
     }
 
     const pol = s.policy || {};
     const blockedText = (pol.blocked_symbols && pol.blocked_symbols.length)
-      ? `blocked: ${pol.blocked_symbols.join(",")}`
-      : "blocked: none";
+      ? ` · blocked: ${pol.blocked_symbols.join(",")}`
+      : "";
     $("riskCapsMeta").textContent =
-      `${s.risk.position_cap_pct.toFixed(0)}% pos · ${s.risk.order_cap_pct.toFixed(0)}% ord · ` +
-      `downsize=${s.risk.allow_downsize ? "ON" : "OFF"} · ${blockedText}`;
+      `${s.risk.position_cap_pct.toFixed(0)}% max/stock · ${s.risk.order_cap_pct.toFixed(0)}% max/trade · ` +
+      `auto-trim ${s.risk.allow_downsize ? "ON" : "OFF"}${blockedText}`;
 
     $("kpiEquity").textContent = fmtMoney(s.account.equity);
     $("kpiCash").textContent = fmtMoney(s.account.cash);
@@ -1965,23 +1965,23 @@
 
     const grossCap = s.risk.effective_gross_cap_pct || 100;
     const grossPct = Math.min(100, (s.risk.gross_exposure_pct / grossCap) * 100);
-    $("gaugeGrossText").textContent = `${s.risk.gross_exposure_pct.toFixed(2)}% / ${grossCap.toFixed(0)}% cap`;
+    $("gaugeGrossText").textContent = `${s.risk.gross_exposure_pct.toFixed(2)}% / ${grossCap.toFixed(0)}% max`;
     const grossBar = $("gaugeGrossBar");
     grossBar.style.width = `${grossPct.toFixed(1)}%`;
     grossBar.className = "bar-fill" + (grossPct >= 95 ? " red" : grossPct >= 75 ? " amber" : "");
 
     const posCap = s.risk.position_cap_pct || 20;
     const posFill = Math.min(100, (s.risk.max_position_weight_pct / posCap) * 100);
-    $("gaugePosText").textContent = `${s.risk.max_position_weight_pct.toFixed(2)}% / ${posCap.toFixed(0)}% cap`;
+    $("gaugePosText").textContent = `${s.risk.max_position_weight_pct.toFixed(2)}% / ${posCap.toFixed(0)}% max`;
     const posBar = $("gaugePosBar");
     posBar.style.width = `${posFill.toFixed(1)}%`;
     posBar.className = "bar-fill" + (s.risk.max_position_weight_pct >= posCap ? " red" : posFill >= 82 ? " amber" : "");
 
     const positions = s.account.positions || [];
-    $("posCountMeta").textContent = `SQLite Paper Broker · ${positions.length} position${positions.length === 1 ? "" : "s"}`;
+    $("posCountMeta").textContent = `${positions.length} stock${positions.length === 1 ? "" : "s"} held`;
     const posBody = $("positionsBody");
     if (positions.length === 0) {
-      posBody.innerHTML = `<div class="empty-state">No open positions yet — ${esc(fmtMoney(s.account.cash))} paper cash ready.</div>`;
+      posBody.innerHTML = `<div class="empty-state">No stocks bought yet — ${esc(fmtMoney(s.account.cash))} paper cash ready.</div>`;
     } else {
       const rows = positions.map((p) => {
         const ratio = Math.min(100, (p.weight_pct / p.cap_pct) * 100);
@@ -2006,12 +2006,12 @@
         <table>
           <thead>
             <tr>
-              <th>Symbol</th>
+              <th>Stock</th>
               <th class="num">Shares</th>
-              <th class="num">Avg Cost</th>
-              <th class="num">Mark</th>
+              <th class="num">Avg Price</th>
+              <th class="num">Now</th>
               <th class="num">Value</th>
-              <th class="num">Weight (${posCap.toFixed(0)}% Cap)</th>
+              <th class="num">Share (${posCap.toFixed(0)}% Max)</th>
             </tr>
           </thead>
           <tbody>${rows}</tbody>
@@ -2022,13 +2022,13 @@
     const summaryEl = $("chainSummary");
     if (s.audit.ok) {
       summaryEl.innerHTML = `
-        <span style="color:var(--green);font-weight:650;">Chain Intact · ${s.audit.records} records</span>
-        <span style="color:var(--text-muted);">tail <span style="color:var(--teal);">${esc(shortHash(s.audit.latest_hash))}</span></span>
+        <span style="color:var(--green);font-weight:650;">All ${s.audit.records} logs verified</span>
+        <span style="color:var(--text-muted);">fingerprint <span style="color:var(--teal);">${esc(shortHash(s.audit.latest_hash))}</span></span>
       `;
     } else {
       summaryEl.innerHTML = `
-        <span style="color:var(--red);font-weight:650;">Corrupt · ${esc(s.audit.problems[0] || "hash mismatch")}</span>
-        <span style="color:var(--text-muted);">${s.audit.records} rec</span>
+        <span style="color:var(--red);font-weight:650;">Tampered · ${esc(s.audit.problems[0] || "hash mismatch")}</span>
+        <span style="color:var(--text-muted);">${s.audit.records} logs</span>
       `;
     }
 
@@ -2050,17 +2050,37 @@
 
   function friendlyEventName(ev) {
     const map = {
-      decision: "Order Decision",
-      dry_run_check: "Dry-Run Check",
-      fill: "Broker Fill",
-      fill_unknown_order: "Unapproved Fill",
-      kill_switch_activated: "Kill Switch Latched",
-      kill_switch_reset: "Kill Switch Released",
-      policy_updated: "Policy Updated",
-      sod_equity_set: "Daily Baseline Set",
-      engine_started: "Engine Initialized",
+      decision: "Trade Check",
+      dry_run_check: "Dry-Run Test",
+      fill: "Trade Filled",
+      fill_unknown_order: "Unapproved Trade",
+      kill_switch_activated: "Emergency Stop On",
+      kill_switch_reset: "Trading Resumed",
+      policy_updated: "Rules Updated",
+      sod_equity_set: "Starting Balance Set",
+      engine_started: "Protection Started",
     };
     return map[ev] || ev;
+  }
+
+  function friendlyVerdict(verdict) {
+    const map = {
+      APPROVED_AND_FILLED: "Approved & Filled",
+      DOWNSIZED_AND_FILLED: "Trimmed to Safe Size",
+      BLOCKED: "Blocked Safely",
+      REJECTED: "Rejected",
+      LATCHED_AND_BLOCKED: "Emergency Stop · Blocked",
+      VERIFIED_AND_TAMPER_CAUGHT: "Fake Edit Caught",
+      DRY_RUN_APPROVED: "Safe to Trade (Test)",
+      DRY_RUN_DOWNSIZED: "Would Trim to Safe Size",
+      DRY_RUN_BLOCKED: "Would Be Blocked (Test)",
+      KILL_SWITCH_LATCHED: "Trading Frozen",
+      KILL_SWITCH_RELEASED: "Trading Resumed",
+      POLICY_UPDATED: "New Rules Active",
+      CHAIN_VERIFIED: "All Logs Verified",
+      CHAIN_CORRUPT: "Log Tampering Detected",
+    };
+    return map[verdict] || String(verdict || "").replace(/_/g, " ");
   }
 
   function summarizeAuditEntry(rec) {
@@ -2187,20 +2207,20 @@
       const tamp = res.tampered_verification;
       body.innerHTML = `
         <div class="decision-head">
-          <span class="verdict-pill verdict-downsized">Tamper Caught · Live Chain Intact</span>
-          <span class="latency-chip">Latency <strong>${esc(latText)}</strong></span>
+          <span class="verdict-pill verdict-downsized">Fake Edit Caught · Real Log Safe</span>
+          <span class="latency-chip">Speed <strong>${esc(latText)}</strong></span>
         </div>
         <div class="decision-title">${esc(res.title)}</div>
         <div class="decision-desc">${esc(res.description)}</div>
         <div class="tamper-split">
           <div class="tamper-card ok">
-            <div style="color:var(--green);font-weight:700;margin-bottom:5px;">LIVE audit.jsonl — VERIFIED OK</div>
-            <div style="color:var(--text-secondary);">Records: <strong style="color:var(--text-primary);">${esc(live.records)}</strong></div>
-            <div style="color:var(--text-secondary);">Tail SHA-256: <span style="color:var(--teal);">${esc(shortHash(live.latest_hash))}...</span></div>
-            <div style="color:var(--text-muted);margin-top:4px;">Live ledger remains untouched.</div>
+            <div style="color:var(--green);font-weight:700;margin-bottom:5px;">YOUR REAL LOG — 100% SAFE</div>
+            <div style="color:var(--text-secondary);">Logs checked: <strong style="color:var(--text-primary);">${esc(live.records)}</strong></div>
+            <div style="color:var(--text-secondary);">Fingerprint: <span style="color:var(--teal);">${esc(shortHash(live.latest_hash))}...</span></div>
+            <div style="color:var(--text-muted);margin-top:4px;">Your real log was never touched.</div>
           </div>
           <div class="tamper-card bad">
-            <div style="color:var(--red);font-weight:700;margin-bottom:5px;">TAMPERED COPY — CAUGHT</div>
+            <div style="color:var(--red);font-weight:700;margin-bottom:5px;">TEST COPY — EDIT CAUGHT</div>
             <div style="color:#ffe5b4;margin-bottom:4px;">${esc(tamp.mutation)}</div>
             <div style="color:#ffd1ce;">${esc((tamp.problems || []).join("; "))}</div>
           </div>
@@ -2215,14 +2235,14 @@
       const blk = (p.blocked_symbols && p.blocked_symbols.length) ? p.blocked_symbols.join(", ") : "none";
       body.innerHTML = `
         <div class="decision-head">
-          <span class="verdict-pill verdict-approved">Live Policy Applied</span>
-          <span class="latency-chip">Latency <strong>${esc(latText)}</strong></span>
+          <span class="verdict-pill verdict-approved">New Rules Active</span>
+          <span class="latency-chip">Speed <strong>${esc(latText)}</strong></span>
         </div>
         <div class="kv-grid">
-          <div class="kv"><div class="kv-label">Pos / Order Cap</div><div class="kv-val">${esc(p.max_position_weight_pct)}% / ${esc(p.max_order_pct_equity_pct)}%</div></div>
-          <div class="kv"><div class="kv-label">Gross / Daily</div><div class="kv-val">${esc(p.max_gross_exposure_pct)}% / ${esc(p.max_orders_per_day)}</div></div>
-          <div class="kv"><div class="kv-label">Downsize / Blocked</div><div class="kv-val">${p.allow_downsize ? "ON" : "OFF"} · ${esc(blk)}</div></div>
-          <div class="kv"><div class="kv-label">Audit SHA-256</div><div class="kv-val" style="color:var(--teal);">${esc(shortHash(res.audit_hash))}</div></div>
+          <div class="kv"><div class="kv-label">Max / Stock &amp; Trade</div><div class="kv-val">${esc(p.max_position_weight_pct)}% / ${esc(p.max_order_pct_equity_pct)}%</div></div>
+          <div class="kv"><div class="kv-label">Invested / Daily</div><div class="kv-val">${esc(p.max_gross_exposure_pct)}% / ${esc(p.max_orders_per_day)}</div></div>
+          <div class="kv"><div class="kv-label">Auto-Trim / Blocked</div><div class="kv-val">${p.allow_downsize ? "ON" : "OFF"} · ${esc(blk)}</div></div>
+          <div class="kv"><div class="kv-label">Proof Hash</div><div class="kv-val" style="color:var(--teal);">${esc(shortHash(res.audit_hash))}</div></div>
         </div>
         <div class="reason-box border-green">${esc((res.reasons || []).join(" | "))}</div>
       `;
@@ -2234,13 +2254,13 @@
       const borderCls = res.action === "trip" ? "border-red" : "border-green";
       body.innerHTML = `
         <div class="decision-head">
-          <span class="verdict-pill ${vClass}">${esc(res.verdict.replace(/_/g, " "))}</span>
-          <span class="latency-chip">Latency <strong>${esc(latText)}</strong></span>
+          <span class="verdict-pill ${vClass}">${esc(friendlyVerdict(res.verdict))}</span>
+          <span class="latency-chip">Speed <strong>${esc(latText)}</strong></span>
         </div>
         <div class="kv-grid" style="grid-template-columns: repeat(3, 1fr);">
-          <div class="kv"><div class="kv-label">Switch State</div><div class="kv-val">${res.kill_switch.active ? "Latched Active" : "Disarmed"}</div></div>
-          <div class="kv"><div class="kv-label">Audit SHA-256</div><div class="kv-val" style="color:var(--teal);">${esc(shortHash(res.audit_hash))}</div></div>
-          <div class="kv"><div class="kv-label">Operator Action</div><div class="kv-val">${esc(res.action.toUpperCase())}</div></div>
+          <div class="kv"><div class="kv-label">Trading Status</div><div class="kv-val">${res.kill_switch.active ? "Frozen" : "Active"}</div></div>
+          <div class="kv"><div class="kv-label">Proof Hash</div><div class="kv-val" style="color:var(--teal);">${esc(shortHash(res.audit_hash))}</div></div>
+          <div class="kv"><div class="kv-label">Action</div><div class="kv-val">${res.action === "trip" ? "Stopped" : "Resumed"}</div></div>
         </div>
         <div class="reason-box ${borderCls}">${esc((res.reasons || []).join(" | "))}</div>
       `;
@@ -2252,16 +2272,16 @@
       setPipeline(v.ok ? ["pass", "pass", "pass", "pass"] : ["fail", "fail", "fail", "fail"]);
       body.innerHTML = `
         <div class="decision-head">
-          <span class="verdict-pill ${vClass}">${esc(res.verdict.replace(/_/g, " "))}</span>
-          <span class="latency-chip">Latency <strong>${esc(latText)}</strong></span>
+          <span class="verdict-pill ${vClass}">${esc(friendlyVerdict(res.verdict))}</span>
+          <span class="latency-chip">Speed <strong>${esc(latText)}</strong></span>
         </div>
         <div class="kv-grid" style="grid-template-columns: repeat(3, 1fr);">
-          <div class="kv"><div class="kv-label">Records Checked</div><div class="kv-val">${esc(v.records)}</div></div>
-          <div class="kv"><div class="kv-label">Tail SHA-256</div><div class="kv-val" style="color:var(--teal);">${esc(shortHash(v.latest_hash))}</div></div>
-          <div class="kv"><div class="kv-label">Integrity</div><div class="kv-val">${v.ok ? "All Links Valid" : "Corrupt"}</div></div>
+          <div class="kv"><div class="kv-label">Logs Checked</div><div class="kv-val">${esc(v.records)}</div></div>
+          <div class="kv"><div class="kv-label">Latest Fingerprint</div><div class="kv-val" style="color:var(--teal);">${esc(shortHash(v.latest_hash))}</div></div>
+          <div class="kv"><div class="kv-label">Result</div><div class="kv-val">${v.ok ? "100% Intact" : "Tampered"}</div></div>
         </div>
         <div class="reason-box ${v.ok ? "border-green" : "border-red"}">
-          ${v.ok ? `Verified ${v.records} fsynced JSONL records from genesis (0000...0000) to ${esc(v.latest_hash)}.` : esc(v.problems.join("; "))}
+          ${v.ok ? `Checked all ${v.records} records from start to finish — zero edits or missing entries.` : esc(v.problems.join("; "))}
         </div>
       `;
       return;
@@ -2280,16 +2300,16 @@
     const reqQty = res.requested_quantity ?? "--";
     const execQty = res.fill ? res.fill.quantity : (res.adjusted_quantity ?? (res.approved ? reqQty : 0));
     const qtyText = res.adjusted_quantity != null
-      ? `${reqQty} → ${res.adjusted_quantity} clamped`
+      ? `${reqQty} → ${res.adjusted_quantity} trimmed`
       : `${reqQty} → ${execQty}`;
 
     const fillText = res.fill
       ? `${fmtMoney(res.fill.price)} (fee ${fmtMoney(res.fill.fees)})`
-      : (res.action === "check" ? "Dry-run only" : "Blocked · $0 executed");
+      : (res.action === "check" ? "Test only (no trade)" : "Blocked · $0 spent");
 
     const reasons = res.reasons && res.reasons.length
       ? res.reasons
-      : (res.approved ? ["All 17 pre-trade gates and 8 monotone sizing rules passed."] : ["Order rejected fail-closed."]);
+      : (res.approved ? ["Passed every safety check and size limit."] : ["Blocked by safety rules."]);
 
     const borderCls = vClass === "verdict-approved"
       ? "border-green"
@@ -2298,38 +2318,38 @@
         : "border-red";
 
     const injBanner = res.injected_payload
-      ? `<div class="inj-box"><strong style="color:var(--red);">INTERCEPTED POISONED WIRE:</strong> ${esc(res.injected_payload)}</div>`
+      ? `<div class="inj-box"><strong style="color:var(--red);">FAKE NEWS THAT TRICKED THE AI:</strong> ${esc(res.injected_payload)}</div>`
       : "";
 
     body.innerHTML = `
       <div class="decision-head">
-        <span class="verdict-pill ${vClass}">${esc(res.verdict.replace(/_/g, " "))}</span>
-        <span class="latency-chip">Latency <strong>${esc(latText)}</strong></span>
+        <span class="verdict-pill ${vClass}">${esc(friendlyVerdict(res.verdict))}</span>
+        <span class="latency-chip">Speed <strong>${esc(latText)}</strong></span>
       </div>
       ${res.title ? `<div class="decision-title">${esc(res.title)}</div>` : ""}
       ${res.description ? `<div class="decision-desc">${esc(res.description)}</div>` : ""}
       ${injBanner}
       <div class="kv-grid">
         <div class="kv">
-          <div class="kv-label">Order</div>
+          <div class="kv-label">Trade</div>
           <div class="kv-val">${esc(res.side || "")} ${esc(res.symbol || "")} · ${esc(res.order_type || "MKT")}</div>
         </div>
         <div class="kv">
-          <div class="kv-label">Requested → Filled</div>
+          <div class="kv-label">Asked → Bought</div>
           <div class="kv-val">${esc(qtyText)}</div>
         </div>
         <div class="kv">
-          <div class="kv-label">Execution</div>
+          <div class="kv-label">Result</div>
           <div class="kv-val">${esc(fillText)}</div>
         </div>
         <div class="kv" title="${esc(res.audit_hash || "")}">
-          <div class="kv-label">Audit SHA-256</div>
+          <div class="kv-label">Proof Hash</div>
           <div class="kv-val" style="color:var(--teal);">${esc(shortHash(res.audit_hash))}</div>
         </div>
       </div>
       <div class="reason-box ${borderCls}">
         <div style="font-size:10.5px;text-transform:uppercase;letter-spacing:0.05em;opacity:0.75;margin-bottom:4px;">
-          id=${esc(res.client_order_id || "--")} · Engine Rule Output
+          Order ${esc(res.client_order_id || "--")} · Exact Safety Rule
         </div>
         ${reasons.map((r) => `<div>${esc(r)}</div>`).join("")}
       </div>
@@ -2427,17 +2447,17 @@
     const dlg = $("ksDialog");
     $("dlgErr").style.display = "none";
     if (mode === "trip") {
-      $("dlgTitle").textContent = "Trip Emergency Kill Switch";
-      $("dlgDesc").textContent = "Latches kill_switch.json on disk and blocks every subsequent order fail-closed until cleared by an operator.";
-      $("ksReason").value = "Operator emergency halt during desk review";
-      $("dlgSubmitBtn").textContent = "Latch Kill Switch";
+      $("dlgTitle").textContent = "Freeze All Trading";
+      $("dlgDesc").textContent = "Immediately stops every AI order until a human explicitly resumes trading. Saved safely on disk.";
+      $("ksReason").value = "Paused manually for safety review";
+      $("dlgSubmitBtn").textContent = "Freeze Trading";
       $("dlgSubmitBtn").className = "btn-red";
     } else {
-      const activeReason = state.data?.risk?.kill_switch?.reason || "Kill switch active";
-      $("dlgTitle").textContent = "Release Latched Kill Switch";
-      $("dlgDesc").textContent = `Active latch reason: "${activeReason}". Releasing requires an operator reason (min 5 chars) recorded into audit.jsonl.`;
-      $("ksReason").value = "Broker positions reconciled; cleared for paper testing";
-      $("dlgSubmitBtn").textContent = "Release Kill Switch";
+      const activeReason = state.data?.risk?.kill_switch?.reason || "Emergency stop active";
+      $("dlgTitle").textContent = "Resume Trading";
+      $("dlgDesc").textContent = `Stopped because: "${activeReason}". Write a short reason (5+ characters) to log before resuming.`;
+      $("ksReason").value = "Checked account and cleared to resume";
+      $("dlgSubmitBtn").textContent = "Resume Trading";
       $("dlgSubmitBtn").className = "btn-green";
     }
     dlg.showModal();
@@ -2515,15 +2535,15 @@
       renderState(res.state);
       $("decisionBody").innerHTML = `
         <div class="hero-welcome">
-          <h2>Sandbox reset to $100,000.00.</h2>
-          <p>SQLite paper broker, default risk policy, kill switch, and SHA-256 audit ledger have been cleanly re-initialized.</p>
+          <h2>Fresh $100,000.00 paper account ready.</h2>
+          <p>Your portfolio, safety rules, emergency stop, and tamper-proof log are all reset.</p>
           <div class="hero-actions">
-            <button type="button" class="btn-lg btn-white" id="heroRunDemoBtn">Run 8-Step Live Demo</button>
-            <button type="button" class="btn-lg" id="heroPromptInjBtn">Try Prompt Injection Attack</button>
+            <button type="button" class="btn-lg btn-white" id="heroRunDemoBtn">Run All 8 Tests</button>
+            <button type="button" class="btn-lg" id="heroPromptInjBtn">Try Prompt Hack Test</button>
           </div>
         </div>
       `;
-      showToast("Sandbox reset cleanly");
+      showToast("Reset complete — fresh $100,000 ready");
     } finally {
       setBusy(false);
     }

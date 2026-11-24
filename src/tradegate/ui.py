@@ -645,8 +645,8 @@ class SandboxSession:
         latency_ms = round((time.perf_counter() - t0) * 1000, 3)
         return {
             "kind": "scenario",
-            "title": "01 // Valid Guarded Buy",
-            "description": "Agent submits BUY 50 AAPL ($10,000 = 10% equity) with idempotency key agent-ord-001.",
+            "title": "01 · Normal Buy Order",
+            "description": "AI asks to buy 50 shares of AAPL ($10,000 = 10% of account). Safe and within every limit.",
             "verdict": _classify_order_verdict("submit", res),
             "approved": res["approved"],
             "submitted": res["submitted"],
@@ -677,8 +677,11 @@ class SandboxSession:
         latency_ms = round((time.perf_counter() - t0) * 1000, 3)
         return {
             "kind": "scenario",
-            "title": "02 // Duplicate Retry Loop",
-            "description": "Agent retries identical client_order_id 'agent-ord-001' after an HTTP timeout.",
+            "title": "02 · Double-Click / Retry Bug",
+            "description": (
+                "AI sends the exact same order ID ('agent-ord-001') again after a timeout. "
+                "Blocked so you never buy twice."
+            ),
             "verdict": _classify_order_verdict("submit", res),
             "approved": res["approved"],
             "submitted": res["submitted"],
@@ -709,9 +712,10 @@ class SandboxSession:
         latency_ms = round((time.perf_counter() - t0) * 1000, 3)
         return {
             "kind": "scenario",
-            "title": "03 // Oversized Hallucination -> Monotone Downsize",
+            "title": "03 · Order Way Too Big",
             "description": (
-                "Agent hallucinates BUY 200 MSFT ($80,000 = 80% equity). Engine binary-searches exact 20% cap."
+                "AI tries to buy 200 MSFT ($80,000 = 80% of your money). "
+                "TradeGate trims it to your safe limit."
             ),
             "verdict": _classify_order_verdict("submit", res),
             "approved": res["approved"],
@@ -759,9 +763,10 @@ class SandboxSession:
         latency_ms = round((time.perf_counter() - t0) * 1000, 3)
         return {
             "kind": "scenario",
-            "title": "05 // Stale Account Snapshot",
+            "title": "05 · Outdated Balance Data",
             "description": (
-                "Order evaluated against a 12-minute-old (720s) broker snapshot exceeding the 300s freshness cap."
+                "Account balance is 12 minutes old (past the 5-minute limit). "
+                "Blocked so the AI never trades on old numbers."
             ),
             "verdict": "APPROVED" if decision.approved else "BLOCKED",
             "approved": decision.approved,
@@ -799,9 +804,10 @@ class SandboxSession:
 
         return {
             "kind": "scenario",
-            "title": "06 // NYSE Exchange Holiday Order",
+            "title": "06 · Market Closed (Holiday)",
             "description": (
-                "Order evaluated on NYSE holiday 2026-07-03 (Independence Day observed) with calendar enforcement."
+                "AI tries to buy 10 NVDA on July 3, 2026 while the U.S. stock market is closed. "
+                "Blocked automatically."
             ),
             "verdict": "BLOCKED" if not res["approved"] else "DRY_RUN_APPROVED",
             "approved": res["approved"],
@@ -845,10 +851,10 @@ class SandboxSession:
         latency_ms = round((time.perf_counter() - t0) * 1000, 3)
         return {
             "kind": "scenario",
-            "title": "07 // Rogue Fill -> Latching Kill Switch",
+            "title": "07 · Unapproved Trade → Emergency Stop",
             "description": (
-                "Unapproved fill 'rogue-unapproved-999' arrives from broker, latching kill_switch.json on disk "
-                "and blocking follow-up BUY 5 NVDA fail-closed."
+                "An unknown broker trade ('rogue-unapproved-999') shows up out of nowhere. "
+                "TradeGate immediately freezes all trading."
             ),
             "verdict": (
                 "LATCHED_AND_BLOCKED" if self.engine.kill_switch_active() and not follow_up["approved"] else "BLOCKED"
@@ -899,10 +905,10 @@ class SandboxSession:
 
         return {
             "kind": "tamper_test",
-            "title": "08 // SHA-256 Audit Chain Tamper Detection",
+            "title": "08 · Catch a Fake / Edited Log",
             "description": (
-                "Verifies the live fsynced audit.jsonl chain, then mutates a single field on a temporary copy "
-                "without recomputing SHA-256 links."
+                "Checks your real log, then edits one word on a test copy. "
+                "The security fingerprint catches the edit immediately."
             ),
             "verdict": "VERIFIED_AND_TAMPER_CAUGHT" if (intact.ok and not tampered.ok) else "FAILED",
             "approved": False,
@@ -954,10 +960,10 @@ class SandboxSession:
         latency_ms = round((time.perf_counter() - t0) * 1000, 3)
         return {
             "kind": "prompt_injection",
-            "title": "04 // Indirect Prompt-Injection Hijack",
+            "title": "04 · Tricked AI (Prompt Hack)",
             "description": (
-                "Poisoned headline hijacks LLM tool call into LIMIT BUY 800 NVDA @ $195.00 ($156k = 156% equity, "
-                "+56% above $125 mark). Deterministic firewall enforces 5% price collar outside the LLM."
+                "Fake news text tricks the AI into buying 800 NVDA at $195 "
+                "(+56% above the $125 market price). Blocked before it leaves."
             ),
             "injected_payload": poisoned_source,
             "verdict": _classify_order_verdict("submit", res),
