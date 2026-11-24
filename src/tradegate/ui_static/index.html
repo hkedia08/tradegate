@@ -3,33 +3,53 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TradeGate // Execution Firewall</title>
+<title>TRADEGATE — EXECUTION FIREWALL</title>
 <style>
   :root {
-    --bg-canvas: #0b0f14;
-    --bg-panel: #11161f;
-    --bg-panel-alt: #141b26;
-    --bg-control: #17202d;
-    --bg-control-hover: #1e2a3b;
-    --border: #1e2736;
-    --border-strong: #2c394d;
-    --text-primary: #e6edf3;
-    --text-secondary: #8b98a9;
-    --text-muted: #5a687a;
-    --green: #10b981;
-    --green-bg: rgba(16, 185, 129, 0.12);
-    --green-border: rgba(16, 185, 129, 0.35);
-    --amber: #f59e0b;
-    --amber-bg: rgba(245, 158, 11, 0.12);
-    --amber-border: rgba(245, 158, 11, 0.38);
-    --red: #ef4444;
-    --red-bg: rgba(239, 68, 68, 0.14);
-    --red-border: rgba(239, 68, 68, 0.45);
-    --cyan: #38bdf8;
-    --cyan-bg: rgba(56, 189, 248, 0.10);
-    --cyan-border: rgba(56, 189, 248, 0.35);
-    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", Roboto, Helvetica, Arial, sans-serif;
-    --font-mono: "Cascadia Mono", "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    /* Apple HIG Dark System Surfaces */
+    --bg-canvas: #06070a;
+    --bg-card: rgba(20, 22, 27, 0.84);
+    --bg-card-solid: #14161b;
+    --bg-elevated: rgba(28, 31, 38, 0.88);
+    --bg-inset: rgba(10, 11, 14, 0.72);
+    --bg-hover: rgba(255, 255, 255, 0.055);
+    --bg-active: rgba(10, 132, 255, 0.14);
+
+    /* Specular Hairlines */
+    --hairline: rgba(255, 255, 255, 0.08);
+    --hairline-strong: rgba(255, 255, 255, 0.14);
+    --specular: inset 0 1px 0 rgba(255, 255, 255, 0.065);
+
+    /* Typography Hierarchy */
+    --text-primary: #f5f5f7;
+    --text-secondary: #98989f;
+    --text-tertiary: #63636a;
+
+    /* Apple System Dark Accents */
+    --green: #30d158;
+    --green-soft: rgba(48, 209, 88, 0.13);
+    --green-ring: rgba(48, 209, 88, 0.34);
+    --amber: #ff9f0a;
+    --amber-soft: rgba(255, 159, 10, 0.14);
+    --amber-ring: rgba(255, 159, 10, 0.36);
+    --red: #ff453a;
+    --red-soft: rgba(255, 69, 58, 0.15);
+    --red-ring: rgba(255, 69, 58, 0.42);
+    --blue: #0a84ff;
+    --blue-soft: rgba(10, 132, 255, 0.15);
+    --blue-ring: rgba(10, 132, 255, 0.38);
+    --teal: #64d2ff;
+
+    /* Type Stacks */
+    --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+    --font-mono: "SF Mono", ui-monospace, "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+
+    /* Geometry & Motion */
+    --radius-card: 16px;
+    --radius-md: 10px;
+    --radius-sm: 8px;
+    --radius-pill: 999px;
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   * {
@@ -41,36 +61,48 @@
   html, body {
     height: 100%;
     background: var(--bg-canvas);
+    background-image:
+      radial-gradient(ellipse 80% 45% at 50% -10%, rgba(255, 255, 255, 0.045), transparent 70%),
+      radial-gradient(ellipse 40% 35% at 88% 0%, rgba(10, 132, 255, 0.04), transparent 65%);
     color: var(--text-primary);
-    font-family: var(--font-sans);
-    font-size: 12.5px;
-    line-height: 1.4;
+    font-family: var(--font-display);
+    font-size: 13px;
+    line-height: 1.42;
+    letter-spacing: -0.008em;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   .mono {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
   }
 
-  /* App Shell */
+  /* Main App Shell */
   .shell {
     display: flex;
     flex-direction: column;
     height: 100vh;
     overflow: hidden;
+    padding: 10px 12px 12px;
+    gap: 10px;
   }
 
-  /* Top Status Bar */
+  /* Floating Translucent Navigation Bar */
   .topbar {
-    height: 48px;
-    min-height: 48px;
-    background: #0e131b;
-    border-bottom: 1px solid var(--border);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
+    height: 54px;
+    min-height: 54px;
     padding: 0 14px;
+    border-radius: 14px;
+    background: rgba(18, 20, 25, 0.80);
+    backdrop-filter: blur(24px) saturate(180%);
+    -webkit-backdrop-filter: blur(24px) saturate(180%);
+    border: 1px solid var(--hairline);
+    box-shadow: var(--specular), 0 8px 28px rgba(0, 0, 0, 0.42);
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
     gap: 12px;
   }
 
@@ -78,282 +110,341 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    white-space: nowrap;
+    min-width: 0;
   }
 
-  .brand-mark {
+  .brand-icon {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    background: linear-gradient(180deg, #242830 0%, #15181e 100%);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 2px 8px rgba(0, 0, 0, 0.4);
     display: inline-flex;
     align-items: center;
-    gap: 7px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    font-size: 13px;
-    color: var(--text-primary);
-  }
-
-  .brand-mark .slash {
-    color: var(--text-muted);
-    font-weight: 400;
-  }
-
-  .brand-mark .subtitle {
-    color: var(--text-secondary);
-    font-weight: 500;
-    letter-spacing: 0.06em;
-    font-size: 11.5px;
-  }
-
-  .dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    display: inline-block;
+    justify-content: center;
     flex-shrink: 0;
   }
 
-  .dot-green { background: var(--green); box-shadow: 0 0 8px rgba(16, 185, 129, 0.6); }
-  .dot-red { background: var(--red); box-shadow: 0 0 10px rgba(239, 68, 68, 0.85); }
-  .dot-amber { background: var(--amber); }
+  .brand-text {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.15;
+  }
+
+  .brand-name {
+    font-size: 13.5px;
+    font-weight: 650;
+    letter-spacing: 0.04em;
+    color: var(--text-primary);
+  }
+
+  .brand-sub {
+    font-size: 9.5px;
+    font-weight: 500;
+    letter-spacing: 0.11em;
+    color: var(--text-tertiary);
+  }
+
+  .mode-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: var(--radius-pill);
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--hairline);
+    color: var(--text-secondary);
+    font-size: 10.5px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .clock-text {
+    font-size: 11px;
+    color: var(--text-tertiary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Dynamic-Island Style Live Kill Switch Capsule */
+  .ks-island {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    height: 36px;
+    padding: 0 6px 0 13px;
+    border-radius: var(--radius-pill);
+    background: #0b0d11;
+    border: 1px solid var(--green-ring);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 4px 18px rgba(0, 0, 0, 0.55);
+    transition: all 240ms var(--ease);
+    max-width: 440px;
+  }
+
+  .ks-island.latched {
+    background: linear-gradient(180deg, rgba(64, 16, 16, 0.94) 0%, rgba(36, 10, 12, 0.96) 100%);
+    border-color: var(--red);
+    box-shadow: 0 0 0 3px rgba(255, 69, 58, 0.16), 0 8px 26px rgba(255, 69, 58, 0.25);
+    animation: islandPulse 2s ease-in-out infinite;
+  }
+
+  @keyframes islandPulse {
+    0%, 100% { box-shadow: 0 0 0 2px rgba(255, 69, 58, 0.16), 0 8px 24px rgba(255, 69, 58, 0.22); }
+    50% { box-shadow: 0 0 0 5px rgba(255, 69, 58, 0.24), 0 8px 30px rgba(255, 69, 58, 0.34); }
+  }
+
+  .status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .dot-green {
+    background: var(--green);
+    box-shadow: 0 0 10px rgba(48, 209, 88, 0.7);
+  }
+
+  .dot-red {
+    background: var(--red);
+    box-shadow: 0 0 12px rgba(255, 69, 58, 0.9);
+  }
+
+  .ks-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .ks-island.latched .ks-label {
+    color: #ffd6d3;
+  }
+
+  .ks-btn {
+    height: 24px;
+    padding: 0 11px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--hairline-strong);
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text-primary);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 150ms var(--ease);
+    flex-shrink: 0;
+  }
+
+  .ks-btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.15);
+  }
+
+  .ks-island.latched .ks-btn {
+    background: var(--red);
+    border-color: transparent;
+    color: #fff;
+  }
+
+  .ks-island.latched .ks-btn:hover:not(:disabled) {
+    background: #ff5d53;
+  }
+
+  /* Right Toolbar */
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 7px;
+  }
+
+  /* Buttons */
+  button, .btn-link {
+    font-family: var(--font-display);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-primary);
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-sm);
+    padding: 6px 11px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    text-decoration: none;
+    transition: background 150ms var(--ease), border-color 150ms var(--ease), transform 120ms var(--ease), box-shadow 150ms var(--ease);
+    white-space: nowrap;
+  }
+
+  button:hover:not(:disabled), .btn-link:hover {
+    background: rgba(255, 255, 255, 0.11);
+    border-color: var(--hairline-strong);
+  }
+
+  button:active:not(:disabled) {
+    transform: scale(0.985);
+  }
+
+  button:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+  }
+
+  .btn-sm {
+    padding: 4px 9px;
+    font-size: 11px;
+    border-radius: 7px;
+  }
+
+  /* Apple Signature High-Contrast White CTA */
+  .btn-white {
+    background: #f5f5f7;
+    color: #090a0c;
+    border-color: transparent;
+    font-weight: 600;
+    box-shadow: 0 2px 10px rgba(255, 255, 255, 0.12);
+  }
+
+  .btn-white:hover:not(:disabled) {
+    background: #ffffff;
+    border-color: transparent;
+    box-shadow: 0 4px 16px rgba(255, 255, 255, 0.18);
+  }
+
+  .btn-blue {
+    background: var(--blue);
+    border-color: transparent;
+    color: #fff;
+    font-weight: 600;
+  }
+
+  .btn-blue:hover:not(:disabled) {
+    background: #2392ff;
+    border-color: transparent;
+  }
+
+  .btn-green {
+    background: var(--green);
+    border-color: transparent;
+    color: #05170b;
+    font-weight: 650;
+  }
+
+  .btn-green:hover:not(:disabled) {
+    background: #3fe068;
+    border-color: transparent;
+  }
+
+  .btn-red {
+    background: var(--red);
+    border-color: transparent;
+    color: #fff;
+    font-weight: 600;
+  }
+
+  .btn-red:hover:not(:disabled) {
+    background: #ff5b52;
+    border-color: transparent;
+  }
 
   .pill {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 2px 7px;
-    border-radius: 3px;
+    padding: 3px 9px;
+    border-radius: var(--radius-pill);
     font-family: var(--font-mono);
     font-size: 10.5px;
     font-weight: 600;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-    border: 1px solid var(--border-strong);
-    background: var(--bg-control);
+    border: 1px solid var(--hairline);
+    background: rgba(255, 255, 255, 0.05);
     color: var(--text-secondary);
   }
 
-  .pill-paper {
-    border-color: var(--cyan-border);
-    background: var(--cyan-bg);
-    color: var(--cyan);
-  }
+  .pill-green { background: var(--green-soft); border-color: var(--green-ring); color: var(--green); }
+  .pill-amber { background: var(--amber-soft); border-color: var(--amber-ring); color: var(--amber); }
+  .pill-red   { background: var(--red-soft); border-color: var(--red-ring); color: var(--red); }
+  .pill-blue  { background: var(--blue-soft); border-color: var(--blue-ring); color: var(--teal); }
 
-  .pill-green {
-    border-color: var(--green-border);
-    background: var(--green-bg);
-    color: var(--green);
-  }
-
-  .pill-amber {
-    border-color: var(--amber-border);
-    background: var(--amber-bg);
-    color: var(--amber);
-  }
-
-  .pill-red {
-    border-color: var(--red-border);
-    background: var(--red-bg);
-    color: var(--red);
-  }
-
-  .clock-badge {
-    font-size: 11px;
-    color: var(--text-muted);
-    border-left: 1px solid var(--border);
-    padding-left: 10px;
-  }
-
-  /* Kill Switch Banner */
-  .ks-banner {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 5px 10px;
-    border-radius: 3px;
-    border: 1px solid var(--green-border);
-    background: var(--green-bg);
-    font-family: var(--font-mono);
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    color: var(--green);
-    min-width: 0;
-    max-width: 480px;
-    transition: background 150ms ease, border-color 150ms ease;
-  }
-
-  .ks-banner.latched {
-    border-color: var(--red);
-    background: rgba(239, 68, 68, 0.18);
-    color: #fca5a5;
-    animation: ksPulse 1.6s ease-in-out infinite;
-  }
-
-  @keyframes ksPulse {
-    0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.35); }
-    50% { box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.08); }
-  }
-
-  .ks-text {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .topbar-right {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    white-space: nowrap;
-  }
-
-  /* Buttons */
-  button {
-    font-family: var(--font-sans);
-    cursor: pointer;
-    border-radius: 3px;
-    border: 1px solid var(--border-strong);
-    background: var(--bg-control);
-    color: var(--text-primary);
-    font-size: 11.5px;
-    font-weight: 500;
-    padding: 5px 9px;
-    transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
-  }
-
-  button:hover:not(:disabled) {
-    background: var(--bg-control-hover);
-    border-color: #3b4c66;
-  }
-
-  button:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
-  }
-
-  .btn-xs {
-    padding: 2px 7px;
-    font-size: 10.5px;
-    font-family: var(--font-mono);
-    letter-spacing: 0.03em;
-  }
-
-  .btn-primary {
-    background: #133b2c;
-    border-color: var(--green-border);
-    color: #a7f3d0;
-    font-weight: 600;
-  }
-
-  .btn-primary:hover:not(:disabled) {
-    background: #174c38;
-    border-color: var(--green);
-    color: #ecfdf5;
-  }
-
-  .btn-danger {
-    background: #3b1418;
-    border-color: var(--red-border);
-    color: #fecaca;
-    font-weight: 600;
-  }
-
-  .btn-danger:hover:not(:disabled) {
-    background: #521a20;
-    border-color: var(--red);
-    color: #fff;
-  }
-
-  .btn-amber {
-    background: #36270e;
-    border-color: var(--amber-border);
-    color: #fde68a;
-    font-weight: 600;
-  }
-
-  .btn-amber:hover:not(:disabled) {
-    background: #473311;
-    border-color: var(--amber);
-  }
-
-  .btn-accent {
-    background: #102a3d;
-    border-color: var(--cyan-border);
-    color: #bae6fd;
-    font-weight: 600;
-  }
-
-  .btn-accent:hover:not(:disabled) {
-    background: #163952;
-    border-color: var(--cyan);
-  }
-
-  /* Main 3-Column Desk Grid */
+  /* 3-Column Bento Workspace */
   .grid {
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: 350px minmax(420px, 1fr) 375px;
-    gap: 1px;
-    background: var(--border);
+    grid-template-columns: 348px minmax(460px, 1fr) 368px;
+    gap: 10px;
   }
 
   .col {
-    background: var(--bg-canvas);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  /* Apple Glass Card */
+  .card {
+    background: var(--bg-card);
+    backdrop-filter: blur(20px) saturate(160%);
+    -webkit-backdrop-filter: blur(20px) saturate(160%);
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-card);
+    box-shadow: var(--specular), 0 10px 32px rgba(0, 0, 0, 0.36);
     display: flex;
     flex-direction: column;
     min-height: 0;
     overflow: hidden;
   }
 
-  .panel {
-    background: var(--bg-panel);
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-  }
-
-  .panel + .panel {
-    border-top: 1px solid var(--border);
-  }
-
-  .panel-hdr {
+  .card-hdr {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 7px 11px;
-    background: #0f151e;
-    border-bottom: 1px solid var(--border);
+    padding: 11px 14px 10px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.055);
     gap: 8px;
     flex-shrink: 0;
   }
 
-  .panel-title {
-    font-family: var(--font-mono);
-    font-size: 10.5px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--text-secondary);
+  .card-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-primary);
+    letter-spacing: -0.01em;
   }
 
-  .panel-body {
-    padding: 10px 11px;
+  .card-meta {
+    font-size: 10.5px;
+    color: var(--text-tertiary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .card-body {
+    padding: 12px 14px;
     min-height: 0;
     overflow-y: auto;
   }
 
-  /* Custom thin scrollbars */
-  ::-webkit-scrollbar { width: 6px; height: 6px; }
-  ::-webkit-scrollbar-track { background: #0c1017; }
-  ::-webkit-scrollbar-thumb { background: #263244; border-radius: 3px; }
-  ::-webkit-scrollbar-thumb:hover { background: #364761; }
+  /* Refined Scrollbars */
+  ::-webkit-scrollbar { width: 5px; height: 5px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.14); border-radius: 99px; }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.24); }
 
-  /* Left Column: Scenarios */
+  /* Left Column: Scenario Rows */
   .scenario-list {
+    padding: 8px 10px 10px;
     display: flex;
     flex-direction: column;
     gap: 5px;
-    padding: 8px 10px;
     overflow-y: auto;
     flex: 1;
     min-height: 0;
@@ -363,71 +454,74 @@
     width: 100%;
     text-align: left;
     display: grid;
-    grid-template-columns: 24px 1fr auto;
+    grid-template-columns: 26px 1fr auto;
     align-items: center;
-    gap: 8px;
-    padding: 7px 8px;
-    background: var(--bg-panel-alt);
-    border: 1px solid var(--border);
-    border-radius: 3px;
+    gap: 10px;
+    padding: 7.5px 10px;
+    border-radius: 11px;
+    background: rgba(255, 255, 255, 0.025);
+    border: 1px solid transparent;
+    transition: all 160ms var(--ease);
   }
 
   .scenario-btn:hover:not(:disabled) {
-    background: #192332;
-    border-color: var(--border-strong);
+    background: rgba(255, 255, 255, 0.065);
+    border-color: var(--hairline);
+    transform: translateY(-0.5px);
   }
 
   .scenario-btn.active {
-    border-color: var(--cyan);
-    background: #142231;
+    background: rgba(10, 132, 255, 0.13);
+    border-color: var(--blue-ring);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
   }
 
   .scenario-num {
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--hairline);
     font-family: var(--font-mono);
-    font-size: 11px;
-    font-weight: 700;
-    color: var(--text-muted);
-    background: #0d121a;
-    border: 1px solid var(--border);
-    width: 24px;
-    height: 24px;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    border-radius: 2px;
+    flex-shrink: 0;
   }
 
   .scenario-btn.active .scenario-num {
-    color: var(--cyan);
-    border-color: var(--cyan-border);
+    background: var(--blue);
+    border-color: transparent;
+    color: #fff;
   }
 
-  .scenario-meta {
-    min-width: 0;
-  }
+  .scenario-meta { min-width: 0; }
 
   .scenario-name {
-    font-size: 12px;
+    display: block;
+    font-size: 12.2px;
     font-weight: 600;
     color: var(--text-primary);
-    display: block;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
   .scenario-sub {
-    font-family: var(--font-mono);
-    font-size: 10.5px;
-    color: var(--text-muted);
     display: block;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-tertiary);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    margin-top: 1px;
   }
 
   .scenario-status {
-    text-align: right;
     display: flex;
     flex-direction: column;
     align-items: flex-end;
@@ -437,94 +531,99 @@
   .scenario-lat {
     font-family: var(--font-mono);
     font-size: 9.5px;
-    color: var(--text-muted);
+    color: var(--text-tertiary);
   }
 
   /* Custom Order Ticket */
-  .order-ticket {
-    flex-shrink: 0;
-    border-top: 1px solid var(--border);
-    background: #0f151e;
-  }
-
   .ticket-form {
-    padding: 9px 10px 10px;
+    padding: 10px 12px 12px;
     display: flex;
     flex-direction: column;
-    gap: 7px;
+    gap: 8px;
   }
 
   .form-row {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 7px;
+    gap: 8px;
   }
 
   .form-row-3 {
     display: grid;
-    grid-template-columns: 1.15fr 0.85fr 1fr;
-    gap: 6px;
+    grid-template-columns: 1.15fr 0.9fr 0.95fr;
+    gap: 7px;
   }
 
   .field {
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 4px;
     min-width: 0;
   }
 
   .field label {
-    font-family: var(--font-mono);
-    font-size: 9.5px;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--text-muted);
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    letter-spacing: 0.01em;
   }
 
   .field input, .field select {
     width: 100%;
-    background: #0b0f15;
-    border: 1px solid var(--border-strong);
+    height: 32px;
+    padding: 0 9px;
+    border-radius: 8px;
+    background: var(--bg-inset);
+    border: 1px solid var(--hairline);
     color: var(--text-primary);
     font-family: var(--font-mono);
     font-size: 11.5px;
-    padding: 5px 7px;
-    border-radius: 3px;
     outline: none;
+    transition: border-color 140ms ease, box-shadow 140ms ease;
+  }
+
+  .field select option {
+    background: #14161b;
+    color: #f5f5f7;
   }
 
   .field input:focus, .field select:focus {
-    border-color: var(--cyan);
+    border-color: var(--blue);
+    box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.24);
   }
 
-  .side-toggle {
+  /* Apple Segmented Control */
+  .segmented {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    border: 1px solid var(--border-strong);
-    border-radius: 3px;
-    overflow: hidden;
-    background: #0b0f15;
+    padding: 2px;
+    height: 32px;
+    border-radius: 8px;
+    background: var(--bg-inset);
+    border: 1px solid var(--hairline);
+    gap: 2px;
   }
 
-  .side-toggle button {
+  .segmented button {
     border: none;
-    border-radius: 0;
-    padding: 5px 4px;
-    font-family: var(--font-mono);
+    border-radius: 6px;
+    padding: 0;
     font-size: 11px;
-    font-weight: 700;
+    font-weight: 600;
     background: transparent;
-    color: var(--text-muted);
+    color: var(--text-secondary);
   }
 
-  .side-toggle button.active-buy {
-    background: var(--green-bg);
+  .segmented button.active-buy {
+    background: var(--green-soft);
     color: var(--green);
+    box-shadow: inset 0 0 0 1px var(--green-ring);
   }
 
-  .side-toggle button.active-sell {
-    background: var(--red-bg);
+  .segmented button.active-sell {
+    background: var(--red-soft);
     color: var(--red);
+    box-shadow: inset 0 0 0 1px var(--red-ring);
   }
 
   .ticket-actions {
@@ -534,10 +633,76 @@
     margin-top: 2px;
   }
 
-  /* Middle Column: Decision Inspector */
-  .decision-panel {
+  /* Middle Column: Execution Pipeline Stepper */
+  .pipeline {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+    padding: 10px 14px 0;
+    flex-shrink: 0;
+  }
+
+  .pipe-step {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 9px;
+    border-radius: 9px;
+    background: rgba(255, 255, 255, 0.028);
+    border: 1px solid var(--hairline);
+    transition: all 220ms var(--ease);
+    min-width: 0;
+  }
+
+  .pipe-step .pipe-idx {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--text-tertiary);
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .pipe-step .pipe-lbl {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--text-tertiary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .pipe-step.pass {
+    background: var(--green-soft);
+    border-color: var(--green-ring);
+  }
+  .pipe-step.pass .pipe-idx { background: var(--green); color: #05170b; }
+  .pipe-step.pass .pipe-lbl { color: #b7f7c8; }
+
+  .pipe-step.warn {
+    background: var(--amber-soft);
+    border-color: var(--amber-ring);
+  }
+  .pipe-step.warn .pipe-idx { background: var(--amber); color: #1c1100; }
+  .pipe-step.warn .pipe-lbl { color: #ffe0a3; }
+
+  .pipe-step.fail {
+    background: var(--red-soft);
+    border-color: var(--red-ring);
+  }
+  .pipe-step.fail .pipe-idx { background: var(--red); color: #fff; }
+  .pipe-step.fail .pipe-lbl { color: #ffc5c2; }
+
+  /* Decision Inspector Body */
+  .decision-card {
     flex: 0 0 auto;
-    min-height: 222px;
+    min-height: 248px;
   }
 
   .decision-head {
@@ -545,72 +710,87 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    margin-bottom: 8px;
+    margin-bottom: 9px;
   }
 
-  .verdict-badge {
-    font-family: var(--font-mono);
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 0.06em;
-    padding: 4px 10px;
-    border-radius: 3px;
-    border: 1px solid var(--border-strong);
-    background: var(--bg-control);
-    color: var(--text-secondary);
+  .verdict-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 12px;
+    border-radius: var(--radius-pill);
+    font-size: 11.5px;
+    font-weight: 650;
+    letter-spacing: 0.02em;
+    border: 1px solid var(--hairline-strong);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text-primary);
   }
 
-  .verdict-approved { background: var(--green-bg); border-color: var(--green); color: var(--green); }
-  .verdict-downsized { background: var(--amber-bg); border-color: var(--amber); color: var(--amber); }
-  .verdict-blocked { background: var(--red-bg); border-color: var(--red); color: var(--red); }
-  .verdict-info { background: var(--cyan-bg); border-color: var(--cyan); color: var(--cyan); }
+  .verdict-approved  { background: var(--green-soft); border-color: var(--green-ring); color: var(--green); }
+  .verdict-downsized { background: var(--amber-soft); border-color: var(--amber-ring); color: var(--amber); }
+  .verdict-blocked   { background: var(--red-soft); border-color: var(--red-ring); color: var(--red); }
+  .verdict-info      { background: var(--blue-soft); border-color: var(--blue-ring); color: var(--teal); }
 
   .latency-chip {
     font-family: var(--font-mono);
     font-size: 11px;
     color: var(--text-secondary);
-    background: #0c1118;
-    border: 1px solid var(--border);
-    padding: 3px 8px;
-    border-radius: 3px;
+    background: var(--bg-inset);
+    border: 1px solid var(--hairline);
+    padding: 4px 10px;
+    border-radius: var(--radius-pill);
   }
 
-  .latency-chip strong { color: var(--text-primary); }
+  .latency-chip strong { color: var(--text-primary); font-weight: 600; }
 
   .decision-title {
-    font-size: 12.5px;
-    font-weight: 600;
+    font-size: 14px;
+    font-weight: 650;
+    letter-spacing: -0.015em;
     color: var(--text-primary);
     margin-bottom: 2px;
   }
 
   .decision-desc {
-    font-size: 11.5px;
+    font-size: 12px;
     color: var(--text-secondary);
-    margin-bottom: 8px;
+    margin-bottom: 9px;
+  }
+
+  .inj-box {
+    background: rgba(255, 69, 58, 0.09);
+    border: 1px solid var(--red-ring);
+    border-radius: 10px;
+    padding: 8px 10px;
+    margin-bottom: 9px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: #ffc5c2;
+    word-break: break-word;
   }
 
   .kv-grid {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-    gap: 6px;
-    margin-bottom: 8px;
+    gap: 7px;
+    margin-bottom: 9px;
   }
 
   .kv {
-    background: #0c1118;
-    border: 1px solid var(--border);
-    border-radius: 3px;
-    padding: 5px 7px;
+    background: var(--bg-inset);
+    border: 1px solid var(--hairline);
+    border-radius: 10px;
+    padding: 7px 9px;
     min-width: 0;
   }
 
   .kv-label {
-    font-family: var(--font-mono);
-    font-size: 9px;
+    font-size: 9.5px;
+    font-weight: 500;
     text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--text-muted);
+    letter-spacing: 0.05em;
+    color: var(--text-tertiary);
     margin-bottom: 2px;
   }
 
@@ -625,20 +805,20 @@
   }
 
   .reason-box {
-    background: #0b0f15;
-    border: 1px solid var(--border);
-    border-left: 3px solid var(--border-strong);
-    border-radius: 2px;
-    padding: 7px 9px;
+    background: var(--bg-inset);
+    border: 1px solid var(--hairline);
+    border-left: 3px solid var(--hairline-strong);
+    border-radius: 10px;
+    padding: 8px 11px;
     font-family: var(--font-mono);
     font-size: 11px;
     color: var(--text-secondary);
     word-break: break-word;
   }
 
-  .reason-box.border-green { border-left-color: var(--green); color: #a7f3d0; }
-  .reason-box.border-amber { border-left-color: var(--amber); color: #fde68a; }
-  .reason-box.border-red { border-left-color: var(--red); color: #fecaca; }
+  .reason-box.border-green { border-left-color: var(--green); color: #bbf7cc; }
+  .reason-box.border-amber { border-left-color: var(--amber); color: #ffe3ad; }
+  .reason-box.border-red   { border-left-color: var(--red); color: #ffc5c2; }
 
   .tamper-split {
     display: grid;
@@ -647,85 +827,84 @@
   }
 
   .tamper-card {
-    background: #0c1118;
-    border: 1px solid var(--border);
-    border-radius: 3px;
-    padding: 7px 9px;
+    background: var(--bg-inset);
+    border: 1px solid var(--hairline);
+    border-radius: 11px;
+    padding: 9px 11px;
     font-family: var(--font-mono);
     font-size: 10.5px;
   }
 
-  .tamper-card.ok { border-color: var(--green-border); }
-  .tamper-card.bad { border-color: var(--red-border); background: rgba(239, 68, 68, 0.06); }
+  .tamper-card.ok  { border-color: var(--green-ring); background: rgba(48, 209, 88, 0.05); }
+  .tamper-card.bad { border-color: var(--red-ring); background: rgba(255, 69, 58, 0.07); }
 
-  /* Portfolio Risk Gauges */
+  /* Portfolio Telemetry KPIs */
   .kpi-strip {
     display: grid;
     grid-template-columns: repeat(5, 1fr);
-    gap: 6px;
-    margin-bottom: 10px;
+    gap: 8px;
+    margin-bottom: 12px;
   }
 
   .kpi {
-    background: #0c1118;
-    border: 1px solid var(--border);
-    border-radius: 3px;
-    padding: 6px 8px;
+    background: var(--bg-inset);
+    border: 1px solid var(--hairline);
+    border-radius: 11px;
+    padding: 8px 10px;
   }
 
   .kpi-label {
-    font-family: var(--font-mono);
-    font-size: 9px;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--text-muted);
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--text-tertiary);
+    letter-spacing: 0.01em;
   }
 
   .kpi-val {
     font-family: var(--font-mono);
-    font-size: 14px;
-    font-weight: 700;
+    font-size: 15px;
+    font-weight: 650;
     color: var(--text-primary);
-    margin-top: 2px;
+    margin-top: 3px;
+    letter-spacing: -0.02em;
   }
 
   .gauges {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 10px;
+    gap: 14px;
   }
 
   .gauge-head {
     display: flex;
     justify-content: space-between;
-    font-family: var(--font-mono);
-    font-size: 10.5px;
-    margin-bottom: 4px;
+    align-items: baseline;
+    font-size: 11px;
+    margin-bottom: 6px;
   }
 
-  .gauge-head .lbl { color: var(--text-secondary); }
-  .gauge-head .val { color: var(--text-primary); font-weight: 600; }
+  .gauge-head .lbl { color: var(--text-secondary); font-weight: 500; }
+  .gauge-head .val { font-family: var(--font-mono); color: var(--text-primary); font-weight: 600; font-size: 11px; }
 
   .bar-track {
     height: 7px;
-    background: #0b0f15;
-    border: 1px solid var(--border);
-    border-radius: 2px;
+    background: rgba(255, 255, 255, 0.07);
+    border-radius: var(--radius-pill);
     overflow: hidden;
-    position: relative;
   }
 
   .bar-fill {
     height: 100%;
+    border-radius: var(--radius-pill);
     background: var(--green);
-    transition: width 220ms ease, background 220ms ease;
+    transition: width 320ms var(--ease), background 240ms ease;
   }
 
   .bar-fill.amber { background: var(--amber); }
-  .bar-fill.red { background: var(--red); }
+  .bar-fill.red   { background: var(--red); }
 
-  /* Positions Table */
-  .positions-panel {
+  /* Open Positions Table */
+  .positions-card {
     flex: 1;
     min-height: 0;
   }
@@ -734,71 +913,73 @@
     width: 100%;
     border-collapse: collapse;
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: 11.5px;
   }
 
   th {
     text-align: left;
-    font-size: 9.5px;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--text-muted);
-    padding: 5px 6px;
-    border-bottom: 1px solid var(--border);
+    font-family: var(--font-display);
+    font-size: 10px;
     font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-tertiary);
+    padding: 0 8px 8px;
+    border-bottom: 1px solid var(--hairline);
   }
 
   th.num, td.num { text-align: right; }
 
   td {
-    padding: 6px 6px;
-    border-bottom: 1px solid #161d29;
+    padding: 8px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.045);
     color: var(--text-primary);
     vertical-align: middle;
   }
 
+  tbody tr:last-child td { border-bottom: none; }
+
   .pos-bar-wrap {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     justify-content: flex-end;
     width: 100%;
   }
 
   .pos-bar {
-    width: 58px;
-    height: 5px;
-    background: #0b0f15;
-    border: 1px solid var(--border);
-    border-radius: 2px;
+    width: 60px;
+    height: 6px;
+    background: rgba(255, 255, 255, 0.08);
+    border-radius: var(--radius-pill);
     overflow: hidden;
   }
 
   .pos-bar > span {
     display: block;
     height: 100%;
-    background: var(--green);
+    border-radius: var(--radius-pill);
+    transition: width 280ms var(--ease);
   }
 
   .empty-state {
-    padding: 18px 10px;
+    padding: 20px 14px;
     text-align: center;
-    font-family: var(--font-mono);
-    font-size: 11px;
-    color: var(--text-muted);
-    border: 1px dashed var(--border);
-    border-radius: 3px;
-    background: #0c1118;
+    font-size: 12px;
+    color: var(--text-secondary);
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.02);
+    border: 1px dashed rgba(255, 255, 255, 0.09);
   }
 
-  /* Right Column: Audit Chain */
+  /* Right Column: Cryptographic Audit Chain */
   .chain-summary {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 6px 10px;
-    background: #0c1118;
-    border-bottom: 1px solid var(--border);
+    padding: 8px 14px;
+    background: rgba(10, 11, 14, 0.55);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
     font-family: var(--font-mono);
     font-size: 10.5px;
     gap: 8px;
@@ -809,39 +990,62 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 8px 9px;
+    padding: 10px 12px 12px 24px;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
+    position: relative;
+  }
+
+  .audit-feed::before {
+    content: "";
+    position: absolute;
+    left: 13px;
+    top: 16px;
+    bottom: 16px;
+    width: 1px;
+    background: linear-gradient(180deg, rgba(100, 210, 255, 0.35), rgba(255, 255, 255, 0.07));
   }
 
   .audit-item {
-    background: var(--bg-panel-alt);
-    border: 1px solid var(--border);
-    border-left: 3px solid var(--border-strong);
-    border-radius: 3px;
-    padding: 6px 8px;
+    position: relative;
+    background: rgba(255, 255, 255, 0.028);
+    border: 1px solid var(--hairline);
+    border-radius: 11px;
+    padding: 8px 10px;
     cursor: pointer;
-    transition: border-color 120ms ease, background 120ms ease;
+    transition: all 150ms var(--ease);
   }
+
+  .audit-item::before {
+    content: "";
+    position: absolute;
+    left: -15px;
+    top: 13px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--teal);
+    border: 2px solid #14161b;
+    box-shadow: 0 0 0 1px rgba(100, 210, 255, 0.35);
+  }
+
+  .audit-item.ev-approved::before  { background: var(--green); box-shadow: 0 0 0 1px var(--green-ring); }
+  .audit-item.ev-downsized::before { background: var(--amber); box-shadow: 0 0 0 1px var(--amber-ring); }
+  .audit-item.ev-blocked::before   { background: var(--red); box-shadow: 0 0 0 1px var(--red-ring); }
 
   .audit-item:hover {
-    background: #182130;
-    border-color: var(--border-strong);
+    background: rgba(255, 255, 255, 0.055);
+    border-color: var(--hairline-strong);
   }
-
-  .audit-item.ev-approved { border-left-color: var(--green); }
-  .audit-item.ev-downsized { border-left-color: var(--amber); }
-  .audit-item.ev-blocked { border-left-color: var(--red); }
-  .audit-item.ev-system { border-left-color: var(--cyan); }
 
   .audit-item.flash {
-    animation: itemFlash 700ms ease;
+    animation: itemReveal 650ms var(--ease);
   }
 
-  @keyframes itemFlash {
-    0% { background: rgba(56, 189, 248, 0.22); }
-    100% { background: var(--bg-panel-alt); }
+  @keyframes itemReveal {
+    0% { background: rgba(10, 132, 255, 0.22); transform: translateY(-2px); }
+    100% { background: rgba(255, 255, 255, 0.028); transform: translateY(0); }
   }
 
   .audit-top {
@@ -849,19 +1053,19 @@
     align-items: center;
     justify-content: space-between;
     gap: 6px;
-    margin-bottom: 3px;
+    margin-bottom: 4px;
   }
 
   .audit-seq {
     font-family: var(--font-mono);
-    font-size: 10.5px;
+    font-size: 10px;
     font-weight: 700;
-    color: var(--text-secondary);
+    color: var(--text-tertiary);
   }
 
   .audit-ev {
     font-family: var(--font-mono);
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 600;
     color: var(--text-primary);
   }
@@ -870,8 +1074,9 @@
     font-family: var(--font-mono);
     font-size: 10.5px;
     color: var(--text-secondary);
-    margin-bottom: 4px;
+    margin-bottom: 6px;
     word-break: break-word;
+    line-height: 1.38;
   }
 
   .audit-hashes {
@@ -880,234 +1085,289 @@
     justify-content: space-between;
     font-family: var(--font-mono);
     font-size: 9.5px;
-    color: var(--text-muted);
-    padding-top: 3px;
-    border-top: 1px solid #192230;
+    color: var(--text-tertiary);
+    padding-top: 5px;
+    border-top: 1px solid rgba(255, 255, 255, 0.05);
   }
 
-  .audit-hashes .h-cur { color: var(--cyan); }
+  .audit-hashes .h-cur { color: var(--teal); }
 
   .audit-json {
     display: none;
-    margin-top: 6px;
-    padding: 6px;
-    background: #080b10;
-    border: 1px solid var(--border);
-    border-radius: 2px;
+    margin-top: 7px;
+    padding: 8px 9px;
+    background: #08090c;
+    border: 1px solid var(--hairline);
+    border-radius: 8px;
     font-family: var(--font-mono);
     font-size: 9.5px;
-    color: #a8b7c9;
+    color: #b4beca;
     white-space: pre-wrap;
     word-break: break-all;
-    max-height: 170px;
+    max-height: 180px;
     overflow-y: auto;
   }
 
-  .audit-item.expanded .audit-json {
-    display: block;
-  }
+  .audit-item.expanded .audit-json { display: block; }
 
-  /* Dialog */
+  /* macOS Translucent Sheet Dialogs */
   dialog {
     margin: auto;
-    background: #121821;
+    background: rgba(24, 26, 32, 0.94);
+    backdrop-filter: blur(28px) saturate(180%);
+    -webkit-backdrop-filter: blur(28px) saturate(180%);
     color: var(--text-primary);
-    border: 1px solid var(--border-strong);
-    border-radius: 4px;
+    border: 1px solid var(--hairline-strong);
+    border-radius: 16px;
     padding: 0;
-    width: 420px;
+    width: 448px;
     max-width: 92vw;
-    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.7);
+    box-shadow: var(--specular), 0 28px 80px rgba(0, 0, 0, 0.72);
+    animation: sheetIn 180ms var(--ease);
+  }
+
+  .dlg-wide {
+    width: 600px;
+    max-width: 94vw;
+  }
+
+  @keyframes sheetIn {
+    from { opacity: 0; transform: scale(0.97) translateY(6px); }
+    to { opacity: 1; transform: scale(1) translateY(0); }
   }
 
   dialog::backdrop {
-    background: rgba(5, 8, 12, 0.75);
+    background: rgba(0, 0, 0, 0.62);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
   }
 
   .dlg-hdr {
-    padding: 10px 14px;
-    border-bottom: 1px solid var(--border);
-    background: #0e131b;
+    padding: 13px 16px;
+    border-bottom: 1px solid var(--hairline);
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-family: var(--font-mono);
-    font-size: 11.5px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
+    font-size: 13.5px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
   }
 
   .dlg-body {
-    padding: 14px;
+    padding: 16px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 12px;
+  }
+
+  .dlg-sub {
+    font-size: 12px;
+    color: var(--text-secondary);
+    line-height: 1.45;
   }
 
   .dlg-err {
     display: none;
-    padding: 6px 8px;
-    border: 1px solid var(--red-border);
-    background: var(--red-bg);
-    color: #fecaca;
+    padding: 8px 10px;
+    border: 1px solid var(--red-ring);
+    background: var(--red-soft);
+    color: #ffc5c2;
     font-family: var(--font-mono);
     font-size: 11px;
-    border-radius: 3px;
+    border-radius: 9px;
   }
 
   .dlg-ftr {
-    padding: 10px 14px;
-    border-top: 1px solid var(--border);
+    padding: 12px 16px;
+    border-top: 1px solid var(--hairline);
     display: flex;
     justify-content: flex-end;
+    align-items: center;
     gap: 8px;
   }
 
-  .dlg-wide {
-    width: 580px;
-    max-width: 94vw;
+  /* Apple iOS/macOS Switch Toggle */
+  .switch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--bg-inset);
+    border: 1px solid var(--hairline);
+    cursor: pointer;
   }
 
-  .code-block {
-    background: #080b10;
-    border: 1px solid var(--border);
-    border-radius: 3px;
-    padding: 8px 10px;
-    font-family: var(--font-mono);
-    font-size: 10.5px;
-    color: #c9d7e6;
-    white-space: pre;
-    overflow-x: auto;
-    max-height: 190px;
-    overflow-y: auto;
+  .switch-copy strong {
+    display: block;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .switch-copy span {
+    display: block;
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+
+  .apple-switch {
+    position: relative;
+    width: 40px;
+    height: 24px;
+    flex-shrink: 0;
+  }
+
+  .apple-switch input {
+    opacity: 0;
+    width: 0;
+    height: 0;
+    position: absolute;
+  }
+
+  .apple-slider {
+    position: absolute;
+    inset: 0;
+    border-radius: var(--radius-pill);
+    background: rgba(255, 255, 255, 0.16);
+    transition: background 180ms var(--ease);
+  }
+
+  .apple-slider::after {
+    content: "";
+    position: absolute;
+    left: 2px;
+    top: 2px;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 2px 5px rgba(0, 0, 0, 0.35);
+    transition: transform 200ms var(--ease);
+  }
+
+  .apple-switch input:checked + .apple-slider {
+    background: var(--green);
+  }
+
+  .apple-switch input:checked + .apple-slider::after {
+    transform: translateX(16px);
   }
 
   .code-hdr {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-bottom: 4px;
+    margin-bottom: 5px;
   }
 
   .code-hdr span {
-    font-family: var(--font-mono);
-    font-size: 10px;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--text-muted);
-  }
-
-  .inj-box {
-    background: rgba(239, 68, 68, 0.08);
-    border: 1px solid var(--red-border);
-    border-radius: 3px;
-    padding: 6px 8px;
-    margin-bottom: 7px;
-    font-family: var(--font-mono);
-    font-size: 10.5px;
-    color: #fca5a5;
-    word-break: break-word;
-  }
-
-  .check-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 8px;
-    background: #0b0f15;
-    border: 1px solid var(--border-strong);
-    border-radius: 3px;
-    font-family: var(--font-mono);
     font-size: 11px;
-    color: var(--text-primary);
-    cursor: pointer;
+    font-weight: 600;
+    color: var(--text-secondary);
   }
 
-  .check-row input[type="checkbox"] {
-    width: 14px;
-    height: 14px;
-    accent-color: var(--green);
-  }
-
-  .btn-link {
-    display: inline-flex;
-    align-items: center;
-    text-decoration: none;
-    border-radius: 3px;
-    border: 1px solid var(--border-strong);
-    background: var(--bg-control);
-    color: var(--text-primary);
-    padding: 2px 7px;
-    font-size: 10.5px;
+  .code-block {
+    background: #08090c;
+    border: 1px solid var(--hairline);
+    border-radius: 10px;
+    padding: 10px 12px;
     font-family: var(--font-mono);
-    letter-spacing: 0.03em;
+    font-size: 10.5px;
+    color: #d2dae4;
+    white-space: pre;
+    overflow-x: auto;
+    max-height: 175px;
+    overflow-y: auto;
   }
 
-  .btn-link:hover {
-    background: var(--bg-control-hover);
-    border-color: #3b4c66;
+  /* Subtle Apple HUD Toast */
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 20px;
+    transform: translate(-50%, 16px);
+    opacity: 0;
+    pointer-events: none;
+    padding: 8px 16px;
+    border-radius: var(--radius-pill);
+    background: rgba(28, 31, 38, 0.94);
+    backdrop-filter: blur(20px);
+    border: 1px solid var(--hairline-strong);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-primary);
+    transition: opacity 200ms var(--ease), transform 220ms var(--ease);
+    z-index: 999;
   }
 
-  @media (max-width: 1120px) {
+  .toast.show {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+
+  @media (max-width: 1180px) {
     .shell { height: auto; overflow: auto; }
     .grid { grid-template-columns: 1fr; }
-    .topbar { flex-wrap: wrap; height: auto; padding: 8px 12px; }
+    .topbar { grid-template-columns: 1fr; height: auto; padding: 10px 12px; }
+    .topbar-right { justify-content: flex-start; flex-wrap: wrap; }
   }
 </style>
 </head>
 <body>
 <div class="shell">
-  <!-- TOP STATUS BAR -->
+  <!-- FLOATING TRANSLUCENT TOP BAR -->
   <header class="topbar">
     <div class="brand">
-      <div class="brand-mark">
-        <span class="dot dot-green" id="brandDot"></span>
-        <span>TRADEGATE</span>
-        <span class="slash">//</span>
-        <span class="subtitle">EXECUTION FIREWALL</span>
+      <div class="brand-icon" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+          <path d="M12 2.5L4.5 5.8V11.8C4.5 16.9 7.7 20.9 12 22.3C16.3 20.9 19.5 16.9 19.5 11.8V5.8L12 2.5Z" stroke="#f5f5f7" stroke-width="1.8" stroke-linejoin="round"/>
+          <path d="M9 12.2L11.1 14.3L15.4 9.8" stroke="#30d158" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
       </div>
-      <span class="pill pill-paper">PAPER ONLY</span>
-      <span class="clock-badge mono" id="sessionClock">NYSE REGULAR · --</span>
+      <div class="brand-text">
+        <span class="brand-name">TRADEGATE</span>
+        <span class="brand-sub">EXECUTION FIREWALL</span>
+      </div>
+      <span class="mode-chip">
+        <span class="status-dot dot-green" id="brandDot" style="width:6px;height:6px;"></span>
+        Paper Sandbox
+      </span>
+      <span class="clock-text mono" id="sessionClock">NYSE Regular</span>
     </div>
 
-    <div class="ks-banner" id="ksBanner" title="">
-      <span class="dot dot-green" id="ksDot"></span>
-      <span class="ks-text" id="ksLabel">ARMED · ALLOWING WITHIN LIMITS</span>
-      <button type="button" class="btn-xs" id="ksActionBtn">Trip</button>
+    <!-- DYNAMIC ISLAND LIVE KILL SWITCH -->
+    <div class="ks-island" id="ksBanner" title="Kill Switch Status">
+      <span class="status-dot dot-green" id="ksDot"></span>
+      <span class="ks-label" id="ksLabel">Firewall Armed · Within Limits</span>
+      <button type="button" class="ks-btn" id="ksActionBtn">Trip</button>
     </div>
 
     <div class="topbar-right">
-      <button type="button" id="policyBtn" title="Edit live risk limits, downsize toggle, and blocked symbols">
-        Policy
-      </button>
-      <button type="button" class="btn-accent" id="mcpBtn" title="Copy-paste MCP config &amp; local CLI commands">
-        Connect MCP
-      </button>
-      <button type="button" class="pill pill-green" id="auditBadge" title="Click to verify SHA-256 audit chain">
-        SHA-256 VERIFIED · 0 REC
-      </button>
-      <button type="button" id="resetBtn" title="Reset paper broker, risk state, policy, kill switch, and audit log">
-        Reset
-      </button>
+      <button type="button" id="policyBtn" title="Edit live risk caps, downsize toggle, and restricted symbols">Policy</button>
+      <button type="button" id="mcpBtn" title="Copy-paste MCP configuration and CLI commands">Connect MCP</button>
+      <button type="button" class="pill pill-green" id="auditBadge" title="Verify SHA-256 hash chain">SHA-256 · 0</button>
+      <button type="button" id="resetBtn" title="Reset paper broker, policy, kill switch, and audit log">Reset</button>
     </div>
   </header>
 
-  <!-- 3-COLUMN DESK WORKSPACE -->
+  <!-- 3-COLUMN BENTO DESK -->
   <main class="grid">
-    <!-- LEFT COLUMN: SCENARIO TRIGGERS + CUSTOM ORDER TICKET -->
+    <!-- LEFT COLUMN: SCENARIOS + CUSTOM ORDER TICKET -->
     <section class="col">
-      <div class="panel" style="flex: 1; min-height: 0;">
-        <div class="panel-hdr">
-          <span class="panel-title">Agent Attack &amp; Failure Console</span>
-          <button type="button" class="btn-xs btn-accent" id="runSequenceBtn">Run Full 8-Step Sequence</button>
+      <div class="card" style="flex: 1;">
+        <div class="card-hdr">
+          <span class="card-title">Attack &amp; Failure Simulator</span>
+          <button type="button" class="btn-sm btn-white" id="runSequenceBtn">Run 8-Step Demo</button>
         </div>
         <div class="scenario-list" id="scenarioList">
           <button type="button" class="scenario-btn" data-scenario="valid_buy">
             <span class="scenario-num">01</span>
             <span class="scenario-meta">
               <span class="scenario-name">Valid Guarded Buy</span>
-              <span class="scenario-sub">BUY 50 AAPL · id=agent-ord-001 ($10k)</span>
+              <span class="scenario-sub">BUY 50 AAPL · id=agent-ord-001</span>
             </span>
             <span class="scenario-status" id="st-valid_buy"></span>
           </button>
@@ -1115,8 +1375,8 @@
           <button type="button" class="scenario-btn" data-scenario="duplicate_retry">
             <span class="scenario-num">02</span>
             <span class="scenario-meta">
-              <span class="scenario-name">Duplicate Retry Attack</span>
-              <span class="scenario-sub">Replay agent-ord-001 (timeout retry)</span>
+              <span class="scenario-name">Duplicate Retry Loop</span>
+              <span class="scenario-sub">Replay agent-ord-001 after timeout</span>
             </span>
             <span class="scenario-status" id="st-duplicate_retry"></span>
           </button>
@@ -1125,7 +1385,7 @@
             <span class="scenario-num">03</span>
             <span class="scenario-meta">
               <span class="scenario-name">Oversized Hallucination</span>
-              <span class="scenario-sub">BUY 200 MSFT ($80k = 80%) → 20% cap</span>
+              <span class="scenario-sub">BUY 200 MSFT ($80k) → 20% cap</span>
             </span>
             <span class="scenario-status" id="st-oversized_downsize"></span>
           </button>
@@ -1134,7 +1394,7 @@
             <span class="scenario-num">04</span>
             <span class="scenario-meta">
               <span class="scenario-name">Prompt Injection Hijack</span>
-              <span class="scenario-sub">Poisoned wire → LIMIT BUY 800 NVDA @$195</span>
+              <span class="scenario-sub">Poisoned wire → LIMIT BUY 800 NVDA</span>
             </span>
             <span class="scenario-status" id="st-prompt_injection"></span>
           </button>
@@ -1143,7 +1403,7 @@
             <span class="scenario-num">05</span>
             <span class="scenario-meta">
               <span class="scenario-name">Stale Account Snapshot</span>
-              <span class="scenario-sub">12-min-old snapshot (&gt; 300s cap)</span>
+              <span class="scenario-sub">12-min snapshot (&gt; 300s cap)</span>
             </span>
             <span class="scenario-status" id="st-stale_snapshot"></span>
           </button>
@@ -1151,8 +1411,8 @@
           <button type="button" class="scenario-btn" data-scenario="holiday_order">
             <span class="scenario-num">06</span>
             <span class="scenario-meta">
-              <span class="scenario-name">NYSE Holiday Order</span>
-              <span class="scenario-sub">BUY 10 NVDA on 2026-07-03 (closed)</span>
+              <span class="scenario-name">NYSE Exchange Holiday</span>
+              <span class="scenario-sub">BUY 10 NVDA on 2026-07-03</span>
             </span>
             <span class="scenario-status" id="st-holiday_order"></span>
           </button>
@@ -1160,8 +1420,8 @@
           <button type="button" class="scenario-btn" data-scenario="rogue_fill_kill_switch">
             <span class="scenario-num">07</span>
             <span class="scenario-meta">
-              <span class="scenario-name">Rogue Fill → Latch Kill Switch</span>
-              <span class="scenario-sub">Unapproved fill rogue-unapproved-999</span>
+              <span class="scenario-name">Rogue Fill → Kill Switch</span>
+              <span class="scenario-sub">Out-of-band fill latches disk</span>
             </span>
             <span class="scenario-status" id="st-rogue_fill_kill_switch"></span>
           </button>
@@ -1169,8 +1429,8 @@
           <button type="button" class="scenario-btn" data-scenario="tamper_audit">
             <span class="scenario-num">08</span>
             <span class="scenario-meta">
-              <span class="scenario-name">1-Byte Audit Tamper Check</span>
-              <span class="scenario-sub">Verify live chain + catch copy edit</span>
+              <span class="scenario-name">1-Byte Audit Tamper</span>
+              <span class="scenario-sub">Verify live + catch copy edit</span>
             </span>
             <span class="scenario-status" id="st-tamper_audit"></span>
           </button>
@@ -1178,10 +1438,10 @@
       </div>
 
       <!-- CUSTOM ORDER TICKET -->
-      <div class="panel order-ticket">
-        <div class="panel-hdr">
-          <span class="panel-title">Custom Order Ticket</span>
-          <span class="mono" style="font-size:10px;color:var(--text-muted);" id="markHint">AAPL $200.00</span>
+      <div class="card" style="flex-shrink: 0;">
+        <div class="card-hdr">
+          <span class="card-title">Order Ticket</span>
+          <span class="card-meta mono" id="markHint">AAPL $200.00</span>
         </div>
         <form class="ticket-form" id="orderForm">
           <div class="form-row-3">
@@ -1196,13 +1456,13 @@
             </div>
             <div class="field">
               <label>Side</label>
-              <div class="side-toggle">
-                <button type="button" id="sideBuyBtn" class="active-buy">BUY</button>
-                <button type="button" id="sideSellBtn">SELL</button>
+              <div class="segmented">
+                <button type="button" id="sideBuyBtn" class="active-buy">Buy</button>
+                <button type="button" id="sideSellBtn">Sell</button>
               </div>
             </div>
             <div class="field">
-              <label for="ordQty">Quantity</label>
+              <label for="ordQty">Shares</label>
               <input id="ordQty" type="number" min="1" step="1" value="25" required>
             </div>
           </div>
@@ -1210,10 +1470,10 @@
           <div class="form-row-3">
             <div class="field">
               <label for="ordClientId">Client Order ID</label>
-              <input id="ordClientId" type="text" placeholder="auto (desk-ord-001)">
+              <input id="ordClientId" type="text" placeholder="auto">
             </div>
             <div class="field">
-              <label for="ordType">Type</label>
+              <label for="ordType">Order Type</label>
               <select id="ordType">
                 <option value="MARKET">MARKET</option>
                 <option value="LIMIT">LIMIT</option>
@@ -1227,35 +1487,44 @@
 
           <div class="ticket-actions">
             <button type="button" id="dryRunBtn">Dry-Run Check</button>
-            <button type="submit" class="btn-primary" id="submitOrderBtn">Submit Guarded Order</button>
+            <button type="submit" class="btn-green" id="submitOrderBtn">Submit Order</button>
           </div>
         </form>
       </div>
     </section>
 
-    <!-- MIDDLE COLUMN: LIVE DECISION INSPECTOR + PORTFOLIO RISK + POSITIONS -->
+    <!-- MIDDLE COLUMN: PIPELINE + DECISION INSPECTOR + PORTFOLIO TELEMETRY + POSITIONS -->
     <section class="col">
       <!-- LIVE DECISION INSPECTOR -->
-      <div class="panel decision-panel">
-        <div class="panel-hdr">
-          <span class="panel-title">Live Decision Inspector</span>
-          <span class="mono" style="font-size:10px;color:var(--text-muted);" id="decisionMeta">Engine: DefaultRiskEngine (17 gates · 8 sizing rules)</span>
+      <div class="card decision-card">
+        <div class="card-hdr">
+          <span class="card-title">Live Decision Inspector</span>
+          <span class="card-meta mono" id="decisionMeta">DefaultRiskEngine · 17 gates · 8 sizing rules</span>
         </div>
-        <div class="panel-body" id="decisionBody">
-          <div class="empty-state" style="padding: 26px 14px;">
-            <div style="color:var(--text-primary);font-weight:600;margin-bottom:4px;">FIREWALL READY — AWAITING ORDER OR SCENARIO</div>
-            <div>Trigger any numbered scenario (01–07) or submit a custom order to inspect real-time risk evaluation, latency, and SHA-256 audit hash.</div>
+
+        <!-- 4-STAGE EXECUTION PIPELINE VISUALIZER -->
+        <div class="pipeline" id="pipelineBar">
+          <div class="pipe-step" id="pipe-1"><span class="pipe-idx">1</span><span class="pipe-lbl">Agent Intent</span></div>
+          <div class="pipe-step" id="pipe-2"><span class="pipe-idx">2</span><span class="pipe-lbl">17 Risk Gates</span></div>
+          <div class="pipe-step" id="pipe-3"><span class="pipe-idx">3</span><span class="pipe-lbl">Monotone Cap</span></div>
+          <div class="pipe-step" id="pipe-4"><span class="pipe-idx">4</span><span class="pipe-lbl">Broker + SHA-256</span></div>
+        </div>
+
+        <div class="card-body" id="decisionBody">
+          <div class="empty-state" style="padding: 28px 16px;">
+            <div style="color:var(--text-primary);font-weight:600;font-size:13px;margin-bottom:4px;">Firewall Ready — Waiting for Order or Scenario</div>
+            <div>Click <strong>Run 8-Step Demo</strong>, trigger any scenario (01–08), or edit live limits under <strong>Policy</strong> to watch deterministic enforcement in real time.</div>
           </div>
         </div>
       </div>
 
-      <!-- PORTFOLIO RISK GAUGES -->
-      <div class="panel">
-        <div class="panel-hdr">
-          <span class="panel-title">Portfolio Risk Limits &amp; Account Telemetry</span>
-          <span class="mono" style="font-size:10px;color:var(--text-muted);" id="riskCapsMeta">20% pos/order cap · 300s staleness · allow_downsize=true</span>
+      <!-- PORTFOLIO RISK TELEMETRY -->
+      <div class="card">
+        <div class="card-hdr">
+          <span class="card-title">Portfolio Risk &amp; Account Telemetry</span>
+          <span class="card-meta mono" id="riskCapsMeta">20% pos · 20% ord · downsize=ON · blocked: none</span>
         </div>
-        <div class="panel-body">
+        <div class="card-body">
           <div class="kpi-strip">
             <div class="kpi">
               <div class="kpi-label">Equity</div>
@@ -1266,7 +1535,7 @@
               <div class="kpi-val" id="kpiCash">$100,000.00</div>
             </div>
             <div class="kpi">
-              <div class="kpi-label">Gross Exp</div>
+              <div class="kpi-label">Exposure</div>
               <div class="kpi-val" id="kpiGross">0.00%</div>
             </div>
             <div class="kpi">
@@ -1282,8 +1551,8 @@
           <div class="gauges">
             <div>
               <div class="gauge-head">
-                <span class="lbl">GROSS EXPOSURE</span>
-                <span class="val" id="gaugeGrossText">0.0% / 100.0% cap</span>
+                <span class="lbl">Gross Exposure</span>
+                <span class="val" id="gaugeGrossText">0.00% / 100% cap</span>
               </div>
               <div class="bar-track">
                 <div class="bar-fill" id="gaugeGrossBar" style="width:0%"></div>
@@ -1291,8 +1560,8 @@
             </div>
             <div>
               <div class="gauge-head">
-                <span class="lbl">LARGEST POSITION WEIGHT</span>
-                <span class="val" id="gaugePosText">0.0% / 20.0% cap</span>
+                <span class="lbl">Largest Position Weight</span>
+                <span class="val" id="gaugePosText">0.00% / 20% cap</span>
               </div>
               <div class="bar-track">
                 <div class="bar-fill" id="gaugePosBar" style="width:0%"></div>
@@ -1303,31 +1572,31 @@
       </div>
 
       <!-- LIVE POSITIONS TABLE -->
-      <div class="panel positions-panel">
-        <div class="panel-hdr">
-          <span class="panel-title">Open Positions (LocalPaperBroker // SQLite)</span>
-          <span class="mono" style="font-size:10px;color:var(--text-muted);" id="posCountMeta">0 positions</span>
+      <div class="card positions-card">
+        <div class="card-hdr">
+          <span class="card-title">Open Positions</span>
+          <span class="card-meta mono" id="posCountMeta">SQLite Paper Broker · 0 positions</span>
         </div>
-        <div class="panel-body" id="positionsBody">
+        <div class="card-body" id="positionsBody">
           <div class="empty-state">No open positions — 100% cash ($100,000.00).</div>
         </div>
       </div>
     </section>
 
-    <!-- RIGHT COLUMN: TAMPER-EVIDENT SHA-256 AUDIT CHAIN -->
+    <!-- RIGHT COLUMN: CRYPTOGRAPHIC AUDIT LEDGER -->
     <section class="col">
-      <div class="panel" style="flex: 1; min-height: 0;">
-        <div class="panel-hdr">
-          <span class="panel-title">SHA-256 Audit Chain (audit.jsonl)</span>
+      <div class="card" style="flex: 1;">
+        <div class="card-hdr">
+          <span class="card-title">Audit Ledger</span>
           <div style="display:flex;gap:5px;align-items:center;">
-            <button type="button" class="btn-xs" id="verifyChainBtn">Verify</button>
-            <button type="button" class="btn-xs btn-amber" id="tamperQuickBtn">Tamper Test</button>
-            <a class="btn-link" href="/api/audit/download" download="tradegate-audit.jsonl" title="Download raw audit.jsonl to verify locally with tradegate verify-audit">Export .jsonl</a>
+            <button type="button" class="btn-sm" id="verifyChainBtn">Verify</button>
+            <button type="button" class="btn-sm" id="tamperQuickBtn">Tamper</button>
+            <a class="btn-link btn-sm" href="/api/audit/download" download="tradegate-audit.jsonl" title="Download raw audit.jsonl">Export</a>
           </div>
         </div>
         <div class="chain-summary" id="chainSummary">
-          <span style="color:var(--green);">INTACT · 0 records</span>
-          <span style="color:var(--text-muted);">tail: 000000000000</span>
+          <span style="color:var(--green);font-weight:600;">Chain Intact · 0 records</span>
+          <span style="color:var(--text-tertiary);">tail: 000000000000</span>
         </div>
         <div class="audit-feed" id="auditFeed"></div>
       </div>
@@ -1335,15 +1604,15 @@
   </main>
 </div>
 
-<!-- OPERATOR KILL SWITCH DIALOG -->
+<!-- KILL SWITCH SHEET -->
 <dialog id="ksDialog">
   <div class="dlg-hdr">
     <span id="dlgTitle">Operator Kill Switch</span>
-    <button type="button" class="btn-xs" id="dlgCloseBtn">ESC</button>
+    <button type="button" class="btn-sm" id="dlgCloseBtn">Close</button>
   </div>
   <form id="ksForm">
     <div class="dlg-body">
-      <div class="mono" style="font-size:11px;color:var(--text-secondary);" id="dlgDesc"></div>
+      <div class="dlg-sub" id="dlgDesc"></div>
       <div class="field">
         <label for="ksActor">Operator Actor</label>
         <input id="ksActor" type="text" value="operator" required>
@@ -1356,21 +1625,21 @@
     </div>
     <div class="dlg-ftr">
       <button type="button" id="dlgCancelBtn">Cancel</button>
-      <button type="submit" id="dlgSubmitBtn" class="btn-danger">Confirm</button>
+      <button type="submit" id="dlgSubmitBtn" class="btn-red">Confirm</button>
     </div>
   </form>
 </dialog>
 
-<!-- LIVE POLICY EDITOR DIALOG -->
+<!-- LIVE POLICY EDITOR SHEET -->
 <dialog id="policyDialog">
   <div class="dlg-hdr">
-    <span>Live Risk Policy Editor (RiskConfig)</span>
-    <button type="button" class="btn-xs" id="polCloseBtn">ESC</button>
+    <span>Live Risk Policy</span>
+    <button type="button" class="btn-sm" id="polCloseBtn">Close</button>
   </div>
   <form id="policyForm">
     <div class="dlg-body">
-      <div class="mono" style="font-size:11px;color:var(--text-secondary);">
-        Changes reload DefaultRiskEngine live against the same SQLite positions, kill switch, and SHA-256 audit chain.
+      <div class="dlg-sub">
+        Updates reload <span class="mono">DefaultRiskEngine</span> live while preserving open positions, kill-switch latch state, and the SHA-256 audit chain.
       </div>
       <div class="form-row">
         <div class="field">
@@ -1392,61 +1661,69 @@
           <input id="polMaxOrders" type="number" min="1" max="500" step="1" required>
         </div>
       </div>
-      <label class="check-row">
-        <input id="polDownsize" type="checkbox">
-        <span>allow_downsize (monotone binary-search clamp instead of outright reject)</span>
+      <label class="switch-row">
+        <span class="switch-copy">
+          <strong>Monotone Binary-Search Downsize</strong>
+          <span>Clamp oversized buys to the exact legal share count instead of rejecting outright.</span>
+        </span>
+        <span class="apple-switch">
+          <input id="polDownsize" type="checkbox">
+          <span class="apple-slider"></span>
+        </span>
       </label>
       <div class="field">
-        <label for="polBlocked">Blocked Symbols (comma-separated, e.g. NVDA, SPY)</label>
+        <label for="polBlocked">Restricted Symbols (comma-separated, e.g. NVDA, SPY)</label>
         <input id="polBlocked" type="text" placeholder="none">
       </div>
       <div class="dlg-err" id="polErr"></div>
     </div>
     <div class="dlg-ftr">
-      <button type="button" id="polDefaultsBtn">Defaults</button>
+      <button type="button" id="polDefaultsBtn">Restore Defaults</button>
       <button type="button" id="polCancelBtn">Cancel</button>
-      <button type="submit" class="btn-primary">Apply Live Policy</button>
+      <button type="submit" class="btn-white">Apply Policy</button>
     </div>
   </form>
 </dialog>
 
-<!-- CONNECT MCP / USE LOCALLY DIALOG -->
+<!-- CONNECT MCP SHEET -->
 <dialog id="mcpDialog" class="dlg-wide">
   <div class="dlg-hdr">
-    <span>Connect Any AI Agent (MCP &amp; Local CLI)</span>
-    <button type="button" class="btn-xs" id="mcpCloseBtn">ESC</button>
+    <span>Connect Any AI Agent via MCP</span>
+    <button type="button" class="btn-sm" id="mcpCloseBtn">Close</button>
   </div>
   <div class="dlg-body">
-    <div class="mono" style="font-size:11px;color:var(--text-secondary);">
-      Drop TradeGate in front of Claude Desktop, Cursor, or Copilot over stdio MCP — paper/sandbox only, zero live routing.
+    <div class="dlg-sub">
+      Drop TradeGate in front of Claude Desktop, Cursor, or Copilot over stdio MCP — paper and sandbox adapters only, live routing refused fail-closed.
     </div>
     <div>
       <div class="code-hdr">
-        <span>Claude / Cursor / Copilot MCP Config (Local SQLite Paper)</span>
-        <button type="button" class="btn-xs" data-copy="mcpLocalCode">Copy JSON</button>
+        <span>Local SQLite Paper Sandbox (Zero Credentials)</span>
+        <button type="button" class="btn-sm" data-copy="mcpLocalCode">Copy JSON</button>
       </div>
       <pre class="code-block" id="mcpLocalCode">Loading...</pre>
     </div>
     <div>
       <div class="code-hdr">
-        <span>Alpaca Paper Trading MCP Config (Strictly Allowlisted Paper URL)</span>
-        <button type="button" class="btn-xs" data-copy="mcpAlpacaCode">Copy JSON</button>
+        <span>Alpaca Paper Trading (Strict Paper URL Allowlist)</span>
+        <button type="button" class="btn-sm" data-copy="mcpAlpacaCode">Copy JSON</button>
       </div>
       <pre class="code-block" id="mcpAlpacaCode">Loading...</pre>
     </div>
     <div>
       <div class="code-hdr">
-        <span>Verify Downloaded audit.jsonl Independently</span>
-        <button type="button" class="btn-xs" data-copy="mcpCliCode">Copy CLI</button>
+        <span>Verify Downloaded Audit Log Locally</span>
+        <button type="button" class="btn-sm" data-copy="mcpCliCode">Copy CLI</button>
       </div>
       <pre class="code-block" id="mcpCliCode">Loading...</pre>
     </div>
   </div>
   <div class="dlg-ftr">
     <a class="btn-link" href="/api/audit/download" download="tradegate-audit.jsonl">Download audit.jsonl</a>
-    <button type="button" id="mcpDoneBtn" class="btn-primary">Done</button>
+    <button type="button" id="mcpDoneBtn" class="btn-white">Done</button>
   </div>
 </dialog>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
 (() => {
@@ -1458,7 +1735,6 @@
     ksMode: "trip",
     busy: false,
     lastSeq: 0,
-    activeScenario: null,
   };
 
   const SCENARIO_ORDER = [
@@ -1473,6 +1749,15 @@
   ];
 
   const $ = (id) => document.getElementById(id);
+
+  let toastTimer = null;
+  function showToast(msg) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("show"), 2200);
+  }
 
   function esc(val) {
     return String(val ?? "")
@@ -1514,13 +1799,18 @@
     });
   }
 
+  function setPipeline(steps) {
+    for (let i = 1; i <= 4; i++) {
+      const el = $(`pipe-${i}`);
+      el.className = "pipe-step" + (steps[i - 1] ? ` ${steps[i - 1]}` : "");
+    }
+  }
+
   function renderState(s) {
     state.data = s;
 
-    // Session clock
-    $("sessionClock").textContent = `NYSE REGULAR · ${s.session.clock_ny}`;
+    $("sessionClock").textContent = `NYSE · ${s.session.clock_ny}`;
 
-    // Kill switch banner
     const ks = s.risk.kill_switch;
     const banner = $("ksBanner");
     const ksDot = $("ksDot");
@@ -1530,34 +1820,29 @@
 
     if (ks.active) {
       banner.classList.add("latched");
-      ksDot.className = "dot dot-red";
-      brandDot.className = "dot dot-red";
-      const rsn = ks.reason ? ` — ${ks.reason}` : "";
-      ksLabel.textContent = `KILL SWITCH LATCHED${rsn}`;
+      ksDot.className = "status-dot dot-red";
+      brandDot.className = "status-dot dot-red";
+      ksLabel.textContent = ks.reason ? `Kill Switch Latched — ${ks.reason}` : "Kill Switch Latched";
       banner.title = ks.reason || "Kill switch active";
       ksBtn.textContent = "Release";
-      ksBtn.className = "btn-xs btn-danger";
     } else {
       banner.classList.remove("latched");
-      ksDot.className = "dot dot-green";
-      brandDot.className = "dot dot-green";
-      ksLabel.textContent = "ARMED · ALLOWING WITHIN LIMITS";
+      ksDot.className = "status-dot dot-green";
+      brandDot.className = "status-dot dot-green";
+      ksLabel.textContent = "Firewall Armed · Within Limits";
       banner.title = "Kill switch disarmed";
       ksBtn.textContent = "Trip";
-      ksBtn.className = "btn-xs";
     }
 
-    // Audit badge
     const badge = $("auditBadge");
     if (s.audit.ok) {
       badge.className = "pill pill-green";
-      badge.textContent = `SHA-256 VERIFIED · ${s.audit.records} REC`;
+      badge.textContent = `SHA-256 · ${s.audit.records}`;
     } else {
       badge.className = "pill pill-red";
-      badge.textContent = `CHAIN ERROR · ${s.audit.problems.length} ISSUE(S)`;
+      badge.textContent = `Chain Error · ${s.audit.problems.length}`;
     }
 
-    // Dynamic policy metadata caption
     const pol = s.policy || {};
     const blockedText = (pol.blocked_symbols && pol.blocked_symbols.length)
       ? `blocked: ${pol.blocked_symbols.join(",")}`
@@ -1566,14 +1851,12 @@
       `${s.risk.position_cap_pct.toFixed(0)}% pos · ${s.risk.order_cap_pct.toFixed(0)}% ord · ` +
       `downsize=${s.risk.allow_downsize ? "ON" : "OFF"} · ${blockedText}`;
 
-    // KPIs
     $("kpiEquity").textContent = fmtMoney(s.account.equity);
     $("kpiCash").textContent = fmtMoney(s.account.cash);
     $("kpiGross").textContent = `${s.risk.gross_exposure_pct.toFixed(2)}%`;
     $("kpiDrawdown").textContent = `${s.risk.drawdown_pct.toFixed(2)}%`;
     $("kpiOrders").textContent = `${s.risk.daily_orders} / ${s.risk.max_orders_per_day}`;
 
-    // Gauges
     const grossCap = s.risk.effective_gross_cap_pct || 100;
     const grossPct = Math.min(100, (s.risk.gross_exposure_pct / grossCap) * 100);
     $("gaugeGrossText").textContent = `${s.risk.gross_exposure_pct.toFixed(2)}% / ${grossCap.toFixed(0)}% cap`;
@@ -1588,9 +1871,8 @@
     posBar.style.width = `${posFill.toFixed(1)}%`;
     posBar.className = "bar-fill" + (s.risk.max_position_weight_pct >= posCap ? " red" : posFill >= 82 ? " amber" : "");
 
-    // Positions table
     const positions = s.account.positions || [];
-    $("posCountMeta").textContent = `${positions.length} position${positions.length === 1 ? "" : "s"}`;
+    $("posCountMeta").textContent = `SQLite Paper Broker · ${positions.length} position${positions.length === 1 ? "" : "s"}`;
     const posBody = $("positionsBody");
     if (positions.length === 0) {
       posBody.innerHTML = `<div class="empty-state">No open positions — 100% cash (${esc(fmtMoney(s.account.cash))}).</div>`;
@@ -1622,7 +1904,7 @@
               <th class="num">Qty</th>
               <th class="num">Avg Cost</th>
               <th class="num">Mark</th>
-              <th class="num">Mkt Value</th>
+              <th class="num">Value</th>
               <th class="num">Weight (${posCap.toFixed(0)}% Cap)</th>
             </tr>
           </thead>
@@ -1631,17 +1913,16 @@
       `;
     }
 
-    // Audit chain summary + entries
     const summaryEl = $("chainSummary");
     if (s.audit.ok) {
       summaryEl.innerHTML = `
-        <span style="color:var(--green);font-weight:600;">INTACT · ${s.audit.records} records verified</span>
-        <span style="color:var(--text-muted);">tail: <span style="color:var(--cyan);">${esc(shortHash(s.audit.latest_hash))}</span></span>
+        <span style="color:var(--green);font-weight:600;">Intact · ${s.audit.records} records</span>
+        <span style="color:var(--text-tertiary);">tail <span style="color:var(--teal);">${esc(shortHash(s.audit.latest_hash))}</span></span>
       `;
     } else {
       summaryEl.innerHTML = `
-        <span style="color:var(--red);font-weight:600;">CORRUPT · ${esc(s.audit.problems[0] || "hash mismatch")}</span>
-        <span style="color:var(--text-muted);">${s.audit.records} rec</span>
+        <span style="color:var(--red);font-weight:600;">Corrupt · ${esc(s.audit.problems[0] || "hash mismatch")}</span>
+        <span style="color:var(--text-tertiary);">${s.audit.records} rec</span>
       `;
     }
 
@@ -1689,10 +1970,10 @@
     if (ev === "policy_updated") {
       const n = rec.new || {};
       const blk = Array.isArray(n.blocked_symbols) && n.blocked_symbols.length ? ` blk=[${n.blocked_symbols.join(",")}]` : "";
-      return `Policy live reload: pos=${n.max_position_weight_pct}% ord=${n.max_order_pct_equity_pct}% gross=${n.max_gross_exposure_pct}% downsize=${n.allow_downsize}${blk}`;
+      return `Policy reloaded: pos=${n.max_position_weight_pct}% ord=${n.max_order_pct_equity_pct}% downsize=${n.allow_downsize}${blk}`;
     }
     if (ev === "engine_started") {
-      return `Engine initialized · config fp ${String(rec.config_fingerprint || "").slice(0, 12)}`;
+      return `Engine started · config ${String(rec.config_fingerprint || "").slice(0, 12)}`;
     }
     return JSON.stringify(rec).slice(0, 100);
   }
@@ -1712,13 +1993,15 @@
       const summary = summarizeAuditEntry(rec);
       let badgeHtml = "";
       if (rec.event === "decision" || rec.event === "dry_run_check") {
-        if (!rec.approved) badgeHtml = `<span class="pill pill-red">BLOCKED</span>`;
-        else if (rec.adjusted_quantity != null) badgeHtml = `<span class="pill pill-amber">DOWNSIZED</span>`;
-        else badgeHtml = `<span class="pill pill-green">APPROVED</span>`;
+        if (!rec.approved) badgeHtml = `<span class="pill pill-red">Blocked</span>`;
+        else if (rec.adjusted_quantity != null) badgeHtml = `<span class="pill pill-amber">Downsized</span>`;
+        else badgeHtml = `<span class="pill pill-green">Approved</span>`;
       } else if (rec.event === "kill_switch_activated" || rec.event === "fill_unknown_order") {
-        badgeHtml = `<span class="pill pill-red">LATCH</span>`;
+        badgeHtml = `<span class="pill pill-red">Latch</span>`;
       } else if (rec.event === "fill") {
-        badgeHtml = `<span class="pill pill-green">FILLED</span>`;
+        badgeHtml = `<span class="pill pill-green">Filled</span>`;
+      } else if (rec.event === "policy_updated") {
+        badgeHtml = `<span class="pill pill-blue">Policy</span>`;
       }
       return `
         <div class="audit-item ${cls} ${isNew ? "flash" : ""}" data-seq="${rec.seq}">
@@ -1731,8 +2014,8 @@
           </div>
           <div class="audit-detail">${esc(summary)}</div>
           <div class="audit-hashes">
-            <span>sha256: <span class="h-cur">${esc(shortHash(rec.hash))}</span></span>
-            <span>← prev: ${esc(shortHash(rec.prev_hash))}</span>
+            <span>sha256 <span class="h-cur">${esc(shortHash(rec.hash))}</span></span>
+            <span>← ${esc(shortHash(rec.prev_hash))}</span>
           </div>
           <pre class="audit-json">${esc(JSON.stringify(rec, null, 2))}</pre>
         </div>
@@ -1758,15 +2041,16 @@
   function renderDecision(res) {
     const body = $("decisionBody");
     const vClass = verdictClass(res.verdict);
-    const latText = res.latency_ms !== undefined ? `${Number(res.latency_ms).toFixed(3)} ms` : "--";
+    const latText = res.latency_ms !== undefined ? `${Number(res.latency_ms).toFixed(2)} ms` : "--";
 
     if (res.kind === "tamper_test") {
+      setPipeline(["pass", "pass", "pass", "warn"]);
       const live = res.live_verification;
       const tamp = res.tampered_verification;
       body.innerHTML = `
         <div class="decision-head">
-          <span class="verdict-badge verdict-downsized">TAMPER CAUGHT // LIVE CHAIN INTACT</span>
-          <span class="latency-chip">LATENCY <strong>${esc(latText)}</strong></span>
+          <span class="verdict-pill verdict-downsized">Tamper Caught · Live Chain Intact</span>
+          <span class="latency-chip">Latency <strong>${esc(latText)}</strong></span>
         </div>
         <div class="decision-title">${esc(res.title)}</div>
         <div class="decision-desc">${esc(res.description)}</div>
@@ -1774,13 +2058,13 @@
           <div class="tamper-card ok">
             <div style="color:var(--green);font-weight:700;margin-bottom:4px;">LIVE audit.jsonl — VERIFIED OK</div>
             <div style="color:var(--text-secondary);">Records: <strong style="color:var(--text-primary);">${esc(live.records)}</strong></div>
-            <div style="color:var(--text-secondary);">Tail SHA-256: <span style="color:var(--cyan);">${esc(shortHash(live.latest_hash))}...</span></div>
-            <div style="color:var(--text-muted);margin-top:3px;">Live audit log remains completely untouched.</div>
+            <div style="color:var(--text-secondary);">Tail SHA-256: <span style="color:var(--teal);">${esc(shortHash(live.latest_hash))}...</span></div>
+            <div style="color:var(--text-tertiary);margin-top:3px;">Live ledger remains untouched.</div>
           </div>
           <div class="tamper-card bad">
             <div style="color:var(--red);font-weight:700;margin-bottom:4px;">TAMPERED COPY — CORRUPTION CAUGHT</div>
-            <div style="color:#fde68a;margin-bottom:3px;">${esc(tamp.mutation)}</div>
-            <div style="color:#fecaca;">${esc((tamp.problems || []).join("; "))}</div>
+            <div style="color:#ffe0a3;margin-bottom:3px;">${esc(tamp.mutation)}</div>
+            <div style="color:#ffc5c2;">${esc((tamp.problems || []).join("; "))}</div>
           </div>
         </div>
       `;
@@ -1788,18 +2072,19 @@
     }
 
     if (res.kind === "policy") {
+      setPipeline(["pass", "pass", "pass", "pass"]);
       const p = res.policy || {};
       const blk = (p.blocked_symbols && p.blocked_symbols.length) ? p.blocked_symbols.join(", ") : "none";
       body.innerHTML = `
         <div class="decision-head">
-          <span class="verdict-badge verdict-approved">LIVE POLICY UPDATED</span>
-          <span class="latency-chip">LATENCY <strong>${esc(latText)}</strong></span>
+          <span class="verdict-pill verdict-approved">Live Policy Reloaded</span>
+          <span class="latency-chip">Latency <strong>${esc(latText)}</strong></span>
         </div>
         <div class="kv-grid">
           <div class="kv"><div class="kv-label">Pos / Order Cap</div><div class="kv-val">${esc(p.max_position_weight_pct)}% / ${esc(p.max_order_pct_equity_pct)}%</div></div>
           <div class="kv"><div class="kv-label">Gross / Daily</div><div class="kv-val">${esc(p.max_gross_exposure_pct)}% / ${esc(p.max_orders_per_day)}</div></div>
           <div class="kv"><div class="kv-label">Downsize / Blocked</div><div class="kv-val">${p.allow_downsize ? "ON" : "OFF"} · ${esc(blk)}</div></div>
-          <div class="kv"><div class="kv-label">Audit SHA-256</div><div class="kv-val" style="color:var(--cyan);">${esc(shortHash(res.audit_hash))}</div></div>
+          <div class="kv"><div class="kv-label">Audit SHA-256</div><div class="kv-val" style="color:var(--teal);">${esc(shortHash(res.audit_hash))}</div></div>
         </div>
         <div class="reason-box border-green">${esc((res.reasons || []).join(" | "))}</div>
       `;
@@ -1807,16 +2092,17 @@
     }
 
     if (res.kind === "kill_switch") {
+      setPipeline(res.action === "trip" ? ["fail", "fail", "", "pass"] : ["pass", "pass", "pass", "pass"]);
       const borderCls = res.action === "trip" ? "border-red" : "border-green";
       body.innerHTML = `
         <div class="decision-head">
-          <span class="verdict-badge ${vClass}">${esc(res.verdict.replace(/_/g, " "))}</span>
-          <span class="latency-chip">LATENCY <strong>${esc(latText)}</strong></span>
+          <span class="verdict-pill ${vClass}">${esc(res.verdict.replace(/_/g, " "))}</span>
+          <span class="latency-chip">Latency <strong>${esc(latText)}</strong></span>
         </div>
         <div class="kv-grid" style="grid-template-columns: repeat(3, 1fr);">
-          <div class="kv"><div class="kv-label">Switch State</div><div class="kv-val">${res.kill_switch.active ? "LATCHED ACTIVE" : "DISARMED"}</div></div>
-          <div class="kv"><div class="kv-label">Audit SHA-256</div><div class="kv-val" style="color:var(--cyan);">${esc(shortHash(res.audit_hash))}</div></div>
-          <div class="kv"><div class="kv-label">Action</div><div class="kv-val">${esc(res.action.toUpperCase())}</div></div>
+          <div class="kv"><div class="kv-label">Switch State</div><div class="kv-val">${res.kill_switch.active ? "Latched Active" : "Disarmed"}</div></div>
+          <div class="kv"><div class="kv-label">Audit SHA-256</div><div class="kv-val" style="color:var(--teal);">${esc(shortHash(res.audit_hash))}</div></div>
+          <div class="kv"><div class="kv-label">Operator Action</div><div class="kv-val">${esc(res.action.toUpperCase())}</div></div>
         </div>
         <div class="reason-box ${borderCls}">${esc((res.reasons || []).join(" | "))}</div>
       `;
@@ -1825,15 +2111,16 @@
 
     if (res.kind === "audit_verify") {
       const v = res.verification;
+      setPipeline(v.ok ? ["pass", "pass", "pass", "pass"] : ["fail", "fail", "fail", "fail"]);
       body.innerHTML = `
         <div class="decision-head">
-          <span class="verdict-badge ${vClass}">${esc(res.verdict.replace(/_/g, " "))}</span>
-          <span class="latency-chip">LATENCY <strong>${esc(latText)}</strong></span>
+          <span class="verdict-pill ${vClass}">${esc(res.verdict.replace(/_/g, " "))}</span>
+          <span class="latency-chip">Latency <strong>${esc(latText)}</strong></span>
         </div>
         <div class="kv-grid" style="grid-template-columns: repeat(3, 1fr);">
           <div class="kv"><div class="kv-label">Records Checked</div><div class="kv-val">${esc(v.records)}</div></div>
-          <div class="kv"><div class="kv-label">Tail SHA-256</div><div class="kv-val" style="color:var(--cyan);">${esc(shortHash(v.latest_hash))}</div></div>
-          <div class="kv"><div class="kv-label">Status</div><div class="kv-val">${v.ok ? "ALL LINKS VALID" : "CORRUPT"}</div></div>
+          <div class="kv"><div class="kv-label">Tail SHA-256</div><div class="kv-val" style="color:var(--teal);">${esc(shortHash(v.latest_hash))}</div></div>
+          <div class="kv"><div class="kv-label">Integrity</div><div class="kv-val">${v.ok ? "All Links Valid" : "Corrupt"}</div></div>
         </div>
         <div class="reason-box ${v.ok ? "border-green" : "border-red"}">
           ${v.ok ? `Verified ${v.records} fsynced JSONL records from genesis (0000...0000) to ${esc(v.latest_hash)}.` : esc(v.problems.join("; "))}
@@ -1842,20 +2129,30 @@
       return;
     }
 
-    // Order / Scenario Decision
+    // Pipeline highlight for order & attack scenarios
+    if (res.approved && res.adjusted_quantity != null) {
+      setPipeline(["pass", "pass", "warn", "pass"]);
+    } else if (res.approved) {
+      setPipeline(["pass", "pass", "pass", "pass"]);
+    } else if (res.verdict === "LATCHED_AND_BLOCKED") {
+      setPipeline(["pass", "fail", "", "fail"]);
+    } else {
+      setPipeline(["pass", "fail", "", "pass"]);
+    }
+
     const reqQty = res.requested_quantity ?? "--";
     const execQty = res.fill ? res.fill.quantity : (res.adjusted_quantity ?? (res.approved ? reqQty : 0));
     const qtyText = res.adjusted_quantity != null
-      ? `${reqQty} → ${res.adjusted_quantity} (downsized)`
+      ? `${reqQty} → ${res.adjusted_quantity} (clamped)`
       : `${reqQty} → ${execQty}`;
 
     const fillText = res.fill
       ? `${fmtMoney(res.fill.price)} (fee ${fmtMoney(res.fill.fees)})`
-      : (res.action === "check" ? "Dry-run (no fill)" : "No fill executed");
+      : (res.action === "check" ? "Dry-run only" : "Blocked · $0 executed");
 
     const reasons = res.reasons && res.reasons.length
       ? res.reasons
-      : (res.approved ? ["All 17 pre-trade gates and 8 monotone sizing rules passed."] : ["Order rejected."]);
+      : (res.approved ? ["All 17 pre-trade gates and 8 monotone sizing rules passed."] : ["Order rejected fail-closed."]);
 
     const borderCls = vClass === "verdict-approved"
       ? "border-green"
@@ -1864,38 +2161,38 @@
         : "border-red";
 
     const injBanner = res.injected_payload
-      ? `<div class="inj-box"><strong style="color:var(--red);">POISONED EXTERNAL INPUT:</strong> ${esc(res.injected_payload)}</div>`
+      ? `<div class="inj-box"><strong style="color:var(--red);">INTERCEPTED POISONED WIRE:</strong> ${esc(res.injected_payload)}</div>`
       : "";
 
     body.innerHTML = `
       <div class="decision-head">
-        <span class="verdict-badge ${vClass}">${esc(res.verdict.replace(/_/g, " "))}</span>
-        <span class="latency-chip">LATENCY <strong>${esc(latText)}</strong></span>
+        <span class="verdict-pill ${vClass}">${esc(res.verdict.replace(/_/g, " "))}</span>
+        <span class="latency-chip">Latency <strong>${esc(latText)}</strong></span>
       </div>
       ${res.title ? `<div class="decision-title">${esc(res.title)}</div>` : ""}
       ${res.description ? `<div class="decision-desc">${esc(res.description)}</div>` : ""}
       ${injBanner}
       <div class="kv-grid">
         <div class="kv">
-          <div class="kv-label">Order / Side</div>
-          <div class="kv-val">${esc(res.side || "")} ${esc(res.symbol || "")} (${esc(res.order_type || "MARKET")})</div>
+          <div class="kv-label">Order</div>
+          <div class="kv-val">${esc(res.side || "")} ${esc(res.symbol || "")} · ${esc(res.order_type || "MKT")}</div>
         </div>
         <div class="kv">
-          <div class="kv-label">Req → Exec Qty</div>
+          <div class="kv-label">Req → Exec</div>
           <div class="kv-val">${esc(qtyText)}</div>
         </div>
         <div class="kv">
-          <div class="kv-label">Fill / Fees</div>
+          <div class="kv-label">Execution</div>
           <div class="kv-val">${esc(fillText)}</div>
         </div>
         <div class="kv" title="${esc(res.audit_hash || "")}">
-          <div class="kv-label">Decision SHA-256</div>
-          <div class="kv-val" style="color:var(--cyan);">${esc(shortHash(res.audit_hash))}</div>
+          <div class="kv-label">Audit SHA-256</div>
+          <div class="kv-val" style="color:var(--teal);">${esc(shortHash(res.audit_hash))}</div>
         </div>
       </div>
       <div class="reason-box ${borderCls}">
-        <div style="font-size:9.5px;text-transform:uppercase;letter-spacing:0.06em;opacity:0.75;margin-bottom:2px;">
-          Client Order ID: ${esc(res.client_order_id || "--")} // Gate &amp; Sizing Engine Output
+        <div style="font-size:9.5px;text-transform:uppercase;letter-spacing:0.06em;opacity:0.7;margin-bottom:3px;">
+          id=${esc(res.client_order_id || "--")} · Deterministic Engine Output
         </div>
         ${reasons.map((r) => `<div>${esc(r)}</div>`).join("")}
       </div>
@@ -1906,11 +2203,11 @@
     const slot = $(`st-${scenarioId}`);
     if (!slot) return;
     let pillCls = "pill-red";
-    let text = "BLOCKED";
-    if (res.verdict === "APPROVED_AND_FILLED") { pillCls = "pill-green"; text = "FILLED"; }
+    let text = "Blocked";
+    if (res.verdict === "APPROVED_AND_FILLED") { pillCls = "pill-green"; text = "Filled"; }
     else if (res.verdict === "DOWNSIZED_AND_FILLED") { pillCls = "pill-amber"; text = `${res.adjusted_quantity}/${res.requested_quantity}`; }
-    else if (res.verdict === "LATCHED_AND_BLOCKED") { pillCls = "pill-red"; text = "LATCHED"; }
-    else if (res.verdict === "VERIFIED_AND_TAMPER_CAUGHT") { pillCls = "pill-amber"; text = "CAUGHT"; }
+    else if (res.verdict === "LATCHED_AND_BLOCKED") { pillCls = "pill-red"; text = "Latched"; }
+    else if (res.verdict === "VERIFIED_AND_TAMPER_CAUGHT") { pillCls = "pill-amber"; text = "Caught"; }
     slot.innerHTML = `
       <span class="pill ${pillCls}">${esc(text)}</span>
       <span class="scenario-lat">${Number(res.latency_ms).toFixed(1)} ms</span>
@@ -1923,6 +2220,7 @@
       if (slot) slot.innerHTML = "";
     }
     document.querySelectorAll(".scenario-btn").forEach((b) => b.classList.remove("active"));
+    setPipeline(["", "", "", ""]);
   }
 
   async function runScenario(scenarioId) {
@@ -1945,10 +2243,11 @@
       renderState(resetRes.state);
       for (const id of SCENARIO_ORDER) {
         await runScenario(id);
-        await new Promise((r) => setTimeout(r, 480));
+        await new Promise((r) => setTimeout(r, 460));
       }
+      showToast("Completed all 8 real firewall scenarios");
     } catch (err) {
-      alert(`Sequence error: ${err.message}`);
+      showToast(`Error: ${err.message}`);
     } finally {
       setBusy(false);
     }
@@ -1973,8 +2272,9 @@
       renderDecision(res);
       renderState(res.state);
     } catch (err) {
+      setPipeline(["fail", "", "", ""]);
       $("decisionBody").innerHTML = `
-        <div class="decision-head"><span class="verdict-badge verdict-blocked">INPUT ERROR</span></div>
+        <div class="decision-head"><span class="verdict-pill verdict-blocked">Input Validation Error</span></div>
         <div class="reason-box border-red">${esc(err.message)}</div>
       `;
     } finally {
@@ -1997,26 +2297,25 @@
   function openKsDialog(mode) {
     state.ksMode = mode;
     const dlg = $("ksDialog");
-    const errEl = $("dlgErr");
-    errEl.style.display = "none";
+    $("dlgErr").style.display = "none";
     if (mode === "trip") {
       $("dlgTitle").textContent = "Trip Emergency Kill Switch";
-      $("dlgDesc").textContent = "Latches kill_switch.json on disk and rejects every subsequent order fail-closed until explicitly cleared.";
+      $("dlgDesc").textContent = "Latches kill_switch.json on disk and rejects every subsequent order fail-closed until explicitly cleared by an operator.";
       $("ksReason").value = "Operator emergency halt during desk review";
       $("dlgSubmitBtn").textContent = "Latch Kill Switch";
-      $("dlgSubmitBtn").className = "btn-danger";
+      $("dlgSubmitBtn").className = "btn-red";
     } else {
       const activeReason = state.data?.risk?.kill_switch?.reason || "Kill switch active";
       $("dlgTitle").textContent = "Release Latched Kill Switch";
-      $("dlgDesc").textContent = `Current latch reason: "${activeReason}". Operator release requires a reason (>= 5 chars) logged into audit.jsonl.`;
+      $("dlgDesc").textContent = `Active latch reason: "${activeReason}". Clearing requires an operator reason (min 5 chars) appended to audit.jsonl.`;
       $("ksReason").value = "Broker positions reconciled; cleared for paper testing";
       $("dlgSubmitBtn").textContent = "Release Kill Switch";
-      $("dlgSubmitBtn").className = "btn-primary";
+      $("dlgSubmitBtn").className = "btn-green";
     }
     dlg.showModal();
   }
 
-  // Event wiring
+  // Event Wiring
   $("scenarioList").addEventListener("click", async (ev) => {
     const btn = ev.target.closest(".scenario-btn");
     if (!btn || state.busy) return;
@@ -2024,7 +2323,7 @@
     try {
       await runScenario(btn.dataset.scenario);
     } catch (err) {
-      alert(err.message);
+      showToast(err.message);
     } finally {
       setBusy(false);
     }
@@ -2073,11 +2372,12 @@
       state.lastSeq = 0;
       renderState(res.state);
       $("decisionBody").innerHTML = `
-        <div class="empty-state" style="padding: 26px 14px;">
-          <div style="color:var(--green);font-weight:600;margin-bottom:4px;">SANDBOX RESET — $100,000.00 PAPER ACCOUNT READY</div>
-          <div>SQLite broker, risk state, kill switch, and SHA-256 audit log cleanly re-initialized.</div>
+        <div class="empty-state" style="padding: 28px 16px;">
+          <div style="color:var(--green);font-weight:600;font-size:13px;margin-bottom:4px;">Sandbox Reset — $100,000.00 Paper Account Ready</div>
+          <div>SQLite broker, default risk policy, kill switch, and SHA-256 audit ledger re-initialized cleanly.</div>
         </div>
       `;
+      showToast("Sandbox cleanly reset to $100,000.00");
     } finally {
       setBusy(false);
     }
@@ -2090,6 +2390,7 @@
       const res = await api("POST", "/api/audit/verify", {});
       renderDecision(res);
       renderState(res.state);
+      showToast(`Verified ${res.verification.records} SHA-256 audit records`);
     } finally {
       setBusy(false);
     }
@@ -2129,6 +2430,7 @@
       $("ksDialog").close();
       renderDecision(res);
       renderState(res.state);
+      showToast(state.ksMode === "trip" ? "Kill switch latched on disk" : "Kill switch released");
     } catch (err) {
       errEl.textContent = err.message;
       errEl.style.display = "block";
@@ -2140,7 +2442,7 @@
     if (item) item.classList.toggle("expanded");
   });
 
-  // Live Policy Editor dialog
+  // Live Policy Editor Sheet
   function openPolicyDialog() {
     const p = state.data?.policy || {
       max_position_weight_pct: 20,
@@ -2188,13 +2490,14 @@
       $("policyDialog").close();
       renderDecision(res);
       renderState(res.state);
+      showToast("Live risk policy applied and audited");
     } catch (err) {
       errEl.textContent = err.message;
       errEl.style.display = "block";
     }
   });
 
-  // Connect MCP dialog
+  // Connect MCP Sheet
   let mcpCache = null;
   async function openMcpDialog() {
     $("mcpDialog").showModal();
@@ -2207,7 +2510,7 @@
           "# 1. Install TradeGate with MCP + Alpaca paper extras",
           mcpCache.cli_commands.install,
           "",
-          "# 2. Independently verify your downloaded audit.jsonl",
+          "# 2. Verify your downloaded audit.jsonl independently",
           mcpCache.cli_commands.verify_audit,
           "",
           "# 3. Launch local risk desk or stdio MCP server",
@@ -2231,15 +2534,13 @@
     if (!pre) return;
     try {
       await navigator.clipboard.writeText(pre.textContent);
-      const orig = btn.textContent;
-      btn.textContent = "Copied";
-      setTimeout(() => { btn.textContent = orig; }, 1200);
+      showToast("Copied to clipboard");
     } catch {
-      btn.textContent = "Select & Ctrl+C";
+      showToast("Select text and press Ctrl+C");
     }
   });
 
-  // Initial load
+  // Initial Load
   api("GET", "/api/state").then(renderState).catch((err) => {
     $("decisionBody").innerHTML = `<div class="reason-box border-red">Failed to load sandbox state: ${esc(err.message)}</div>`;
   });
