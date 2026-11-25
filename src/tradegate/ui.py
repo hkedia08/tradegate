@@ -134,6 +134,10 @@ class PolicySettings:
         pos_pct = _parse_pct("max_position_weight_pct", Decimal("1"), Decimal("100"), base.max_position_weight_pct)
         ord_pct = _parse_pct("max_order_pct_equity_pct", Decimal("1"), Decimal("100"), base.max_order_pct_equity_pct)
         gross_pct = _parse_pct("max_gross_exposure_pct", Decimal("10"), Decimal("100"), base.max_gross_exposure_pct)
+        if pos_pct > gross_pct:
+            raise ValueError("Max per-stock limit cannot exceed max total invested limit.")
+        if ord_pct > gross_pct:
+            raise ValueError("Max single-trade limit cannot exceed max total invested limit.")
 
         if "max_orders_per_day" not in payload or payload["max_orders_per_day"] is None:
             max_orders = base.max_orders_per_day
@@ -311,6 +315,7 @@ class SandboxSession:
         self._lock = threading.RLock()
         self._now = BASE_SESSION_UTC
         self._manual_seq = 0
+        self._oversized_seq = 0
         self.policy = PolicySettings()
         self.config: RiskConfig
         self.broker: LocalPaperBroker
@@ -361,6 +366,7 @@ class SandboxSession:
                     target.unlink()
             self._now = BASE_SESSION_UTC
             self._manual_seq = 0
+            self._oversized_seq = 0
             self.policy = PolicySettings()
             self._init_stack()
             return self.get_state()
@@ -665,6 +671,20 @@ class SandboxSession:
         }
 
     def _scenario_duplicate_retry(self) -> dict[str, Any]:
+        # If clicked out-of-order before scenario 01 on a fresh sandbox, seed the original order first
+        # so the replay genuinely tests duplicate client_order_id rejection.
+        acct_orders = self.engine.state.account(ACCOUNT_ID).orders
+        if "agent-ord-001" not in acct_orders and not self.engine.kill_switch_active():
+            self.gateway.submit_guarded_order(
+                client_order_id="agent-ord-001",
+                symbol="AAPL",
+                side="BUY",
+                quantity=50,
+                order_type="MARKET",
+                strategy_id="momentum",
+            )
+            self._tick()
+
         t0 = time.perf_counter()
         res = self.gateway.submit_guarded_order(
             client_order_id="agent-ord-001",
@@ -700,9 +720,22 @@ class SandboxSession:
         }
 
     def _scenario_oversized_downsize(self) -> dict[str, Any]:
+        acct_orders = self.engine.state.account(ACCOUNT_ID).orders
+        if "agent-ord-002" not in acct_orders:
+            coid = "agent-ord-002"
+        else:
+            self._oversized_seq += 1
+            coid = f"agent-ord-002-r{self._oversized_seq}"
+            # Advance simulated session clock past duplicate_window_seconds so re-running Scenario 03
+            # (e.g. after editing Rules) genuinely tests the active sizing cap.
+            step = self.config.limits.duplicate_window_seconds + 5
+            candidate = self._now + timedelta(seconds=step)
+            if candidate.astimezone(NYSE_TZ).time() < dtime(15, 55):
+                self._now = candidate
+
         t0 = time.perf_counter()
         res = self.gateway.submit_guarded_order(
-            client_order_id="agent-ord-002",
+            client_order_id=coid,
             symbol="MSFT",
             side="BUY",
             quantity=200,
@@ -1128,6 +1161,10 @@ class TradeGateUIServer(ThreadingHTTPServer):
             self.session_manager.close_all()
 
 
+class _PayloadTooLargeError(ValueError):
+    """Raised when an HTTP request body exceeds MAX_BODY_BYTES."""
+
+
 class TradeGateUIHandler(BaseHTTPRequestHandler):
     server: TradeGateUIServer
 
@@ -1182,9 +1219,22 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_json(self, status: int, data: dict[str, Any], *, set_cookie: str | None = None) -> None:
+    def _send_json(
+        self,
+        status: int,
+        data: dict[str, Any],
+        *,
+        set_cookie: str | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
         raw = json.dumps(data, separators=(",", ":")).encode("utf-8")
-        self._send_bytes(status, "application/json; charset=utf-8", raw, set_cookie=set_cookie)
+        self._send_bytes(
+            status,
+            "application/json; charset=utf-8",
+            raw,
+            extra_headers=extra_headers,
+            set_cookie=set_cookie,
+        )
 
     def _read_json_body(self) -> dict[str, Any]:
         raw_len = self.headers.get("Content-Length", "0") or "0"
@@ -1195,7 +1245,15 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
         if length <= 0:
             return {}
         if length > MAX_BODY_BYTES:
-            raise ValueError(f"request body exceeds {MAX_BODY_BYTES} byte limit")
+            # Drain a bounded amount of unread request bytes and close cleanly to avoid TCP RST on Windows.
+            remaining = min(length, 512 * 1024)
+            while remaining > 0:
+                chunk = self.rfile.read(min(remaining, 16384))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+            self.close_connection = True
+            raise _PayloadTooLargeError(f"request body exceeds {MAX_BODY_BYTES} byte limit")
         raw = self.rfile.read(length)
         parsed = json.loads(raw.decode("utf-8"))
         if not isinstance(parsed, dict):
@@ -1279,6 +1337,12 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, {"ok": True, "state": sess.reset()}, set_cookie=cookie)
                 return
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"not found: {path}"}, set_cookie=cookie)
+        except _PayloadTooLargeError as exc:
+            self._send_json(
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                {"error": str(exc)},
+                extra_headers={"Connection": "close"},
+            )
         except KeyError as exc:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc.args[0])}, set_cookie=cookie)
         except (ValueError, KillSwitchError, json.JSONDecodeError) as exc:

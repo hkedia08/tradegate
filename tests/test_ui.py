@@ -406,6 +406,55 @@ def test_ui_multi_session_isolation_eviction_and_healthz() -> None:
         thread.join(timeout=5)
 
 
+def test_ui_edge_cases_oversized_body_out_of_order_and_policy_bounds(ui_server: tuple[str, Path]) -> None:
+    base_url, _ = ui_server
+
+    # 1. Oversized (>64 KiB) POST body cleanly returns HTTP 413 JSON without resetting the socket
+    huge_payload = b'{"x":"' + b"a" * 70000 + b'"}'
+    req = urllib.request.Request(  # noqa: S310
+        f"{base_url}/api/order",
+        data=huge_payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with pytest.raises(urllib.error.HTTPError) as exc_info:
+        urllib.request.urlopen(req, timeout=10)  # noqa: S310
+    assert exc_info.value.code == 413
+    err_body = json.loads(exc_info.value.read().decode("utf-8"))
+    assert "exceeds" in err_body["error"].lower()
+
+    # 2. Clicking Scenario 02 (duplicate_retry) BEFORE Scenario 01 still demonstrates a real duplicate block
+    status, r_dup = _http_request(base_url, "POST", "/api/scenario/duplicate_retry", {})
+    assert status == 200
+    assert r_dup["verdict"] == "BLOCKED"
+    assert r_dup["approved"] is False
+    assert any("duplicate" in reason.lower() for reason in r_dup["reasons"])
+
+    # 3. Clicking Scenario 03 twice in a row uses a fresh order ID on the second click (not a duplicate error)
+    status, r_sz1 = _http_request(base_url, "POST", "/api/scenario/oversized_downsize", {})
+    assert status == 200
+    assert r_sz1["client_order_id"] == "agent-ord-002"
+    assert r_sz1["verdict"] == "DOWNSIZED_AND_FILLED"
+
+    status, r_sz2 = _http_request(base_url, "POST", "/api/scenario/oversized_downsize", {})
+    assert status == 200
+    assert r_sz2["client_order_id"] == "agent-ord-002-r1"
+    assert not any("duplicate" in reason.lower() for reason in r_sz2["reasons"])
+
+    # 4. Policy sanity: max per-stock / max single-trade cannot exceed max total invested
+    status, err_pos = _http_request(
+        base_url, "POST", "/api/policy", {"max_position_weight_pct": 80, "max_gross_exposure_pct": 20}
+    )
+    assert status == 400
+    assert "max total invested" in err_pos["error"].lower()
+
+    status, err_ord = _http_request(
+        base_url, "POST", "/api/policy", {"max_order_pct_equity_pct": 50, "max_gross_exposure_pct": 30}
+    )
+    assert status == 400
+    assert "max total invested" in err_ord["error"].lower()
+
+
 def test_cli_ui_argument_parsing() -> None:
     parser = build_parser()
     args = parser.parse_args(
