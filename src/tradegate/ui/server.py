@@ -20,6 +20,7 @@ from pydantic import ValidationError
 
 from tradegate.risk.kill_switch import KillSwitchError
 
+from .metrics import MetricsCollector
 from .policy import build_mcp_config_payload
 from .sandbox import (
     DEFAULT_MAX_SESSIONS,
@@ -60,13 +61,13 @@ _STATIC_ASSETS: dict[str, tuple[str, str]] = {
     "/assets/app.js": ("app.js", "application/javascript; charset=utf-8"),
 }
 
-_POST_SESSION_ROUTES: dict[str, Callable[[SandboxSession, dict[str, Any]], dict[str, Any]]] = {
-    "/api/order": lambda sess, payload: sess.handle_order(payload),
-    "/api/policy": lambda sess, payload: sess.update_policy(payload),
-    "/api/kill-switch/trip": lambda sess, payload: sess.trip_kill_switch(payload),
-    "/api/kill-switch/release": lambda sess, payload: sess.release_kill_switch(payload),
-    "/api/audit/verify": lambda sess, _payload: sess.verify_audit(),
-    "/api/reset": lambda sess, _payload: {"ok": True, "state": sess.reset()},
+_POST_SESSION_ROUTES: dict[str, tuple[str, Callable[[SandboxSession, dict[str, Any]], dict[str, Any]]]] = {
+    "/api/order": ("custom_orders", lambda sess, payload: sess.handle_order(payload)),
+    "/api/policy": ("policy_updates", lambda sess, payload: sess.update_policy(payload)),
+    "/api/kill-switch/trip": ("kill_switch_trips", lambda sess, payload: sess.trip_kill_switch(payload)),
+    "/api/kill-switch/release": ("kill_switch_releases", lambda sess, payload: sess.release_kill_switch(payload)),
+    "/api/audit/verify": ("audit_verifies", lambda sess, _payload: sess.verify_audit()),
+    "/api/reset": ("resets", lambda sess, _payload: {"ok": True, "state": sess.reset()}),
 }
 
 
@@ -94,6 +95,7 @@ class TradeGateUIServer(ThreadingHTTPServer):
 
     def __init__(self, server_address: tuple[str, int], *, provider: SessionProvider) -> None:
         self.provider = provider
+        self.metrics = MetricsCollector()
         self.csp_policy, self.x_frame_options = _build_frame_headers()
         self.index_html = _load_static_bytes("index.html")
         self.static_assets: dict[str, tuple[str, bytes]] = {
@@ -132,7 +134,10 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
         return morsel.value if morsel is not None else None
 
     def _resolve_session(self) -> tuple[SandboxSession, str | None]:
-        return self.server.provider.resolve(self._extract_cookie_sid())
+        sess, cookie = self.server.provider.resolve(self._extract_cookie_sid())
+        if cookie is not None:
+            self.server.metrics.record_session_created()
+        return sess, cookie
 
     def _send_bytes(
         self,
@@ -210,6 +215,10 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
         if path == "/healthz":
             self._send_json(HTTPStatus.OK, self.server.provider.health_info(), send_body=False)
             return
+        if path == "/api/metrics":
+            snap = self.server.metrics.snapshot(health_info=self.server.provider.health_info())
+            self._send_json(HTTPStatus.OK, snap, send_body=False)
+            return
         if path in {"/", "/index.html"}:
             self._send_bytes(HTTPStatus.OK, "text/html; charset=utf-8", self.server.index_html, send_body=False)
             return
@@ -221,17 +230,24 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, self.server.provider.health_info())
             return
 
+        if path == "/api/metrics":
+            snap = self.server.metrics.snapshot(health_info=self.server.provider.health_info())
+            self._send_json(HTTPStatus.OK, snap)
+            return
+
         if path in self.server.static_assets:
             ctype, payload = self.server.static_assets[path]
             self._send_bytes(HTTPStatus.OK, ctype, payload)
             return
 
         if path == "/api/mcp-config":
+            self.server.metrics.record_action("mcp_config_views")
             self._send_json(HTTPStatus.OK, build_mcp_config_payload())
             return
 
         if path in {"/", "/index.html"}:
             _, cookie = self._resolve_session()
+            self.server.metrics.record_page_view()
             self._send_bytes(HTTPStatus.OK, "text/html; charset=utf-8", self.server.index_html, set_cookie=cookie)
             return
 
@@ -248,6 +264,7 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
         if path == "/api/audit/download":
             sess, cookie = self._resolve_session()
             raw = sess.export_audit_bytes()
+            self.server.metrics.record_action("audit_downloads")
             self._send_bytes(
                 HTTPStatus.OK,
                 "application/x-ndjson; charset=utf-8",
@@ -265,13 +282,18 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
         try:
             payload = self._read_json_body()
             sess, cookie = self._resolve_session()
-            handler = _POST_SESSION_ROUTES.get(path)
-            if handler is not None:
-                self._send_json(HTTPStatus.OK, handler(sess, payload), set_cookie=cookie)
+            route = _POST_SESSION_ROUTES.get(path)
+            if route is not None:
+                metric_name, handler = route
+                result = handler(sess, payload)
+                self.server.metrics.record_action(metric_name)
+                self._send_json(HTTPStatus.OK, result, set_cookie=cookie)
                 return
             if path.startswith("/api/scenario/"):
                 scenario_id = path.removeprefix("/api/scenario/").strip("/")
-                self._send_json(HTTPStatus.OK, sess.run_scenario(scenario_id), set_cookie=cookie)
+                result = sess.run_scenario(scenario_id)
+                self.server.metrics.record_scenario(scenario_id)
+                self._send_json(HTTPStatus.OK, result, set_cookie=cookie)
                 return
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"not found: {path}"}, set_cookie=cookie)
         except _PayloadTooLargeError as exc:

@@ -1,5 +1,6 @@
 """Interactive Web UI (`tradegate ui`) backed 100% by the real TradeGate engine and SQLite paper broker."""
 
+from .metrics import MetricsCollector
 from .policy import (
     ACCOUNT_ID,
     BASE_SESSION_UTC,
@@ -41,6 +42,7 @@ __all__ = [
     "INITIAL_CASH",
     "KillSwitchRequest",
     "MAX_BODY_BYTES",
+    "MetricsCollector",
     "NYSE_TZ",
     "OrderRequest",
     "PolicySettings",

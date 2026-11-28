@@ -112,7 +112,8 @@ src/tradegate/
     ├── policy.py            # Frozen Pydantic HTTP schemas: PolicySettings, OrderRequest, KillSwitchRequest
     ├── scenarios.py         # @register_scenario registry for all 8 live attack/failure triggers
     ├── sandbox.py           # SandboxSession + SessionProvider strategy (SingleSessionProvider, SessionManager)
-    ├── server.py            # ThreadingHTTPServer, declarative routes, CSP, HEAD /healthz, SIGTERM cleanup
+    ├── metrics.py           # Zero-PII, thread-safe in-memory usage counters (GET/HEAD /api/metrics)
+    ├── server.py            # ThreadingHTTPServer, declarative routes, CSP, HEAD /healthz & /api/metrics, SIGTERM cleanup
     └── static/              # Vanilla frontend assets (zero CDN/build step)
         ├── index.html       # Semantic markup (Apple-inspired plain-English desk)
         ├── styles.css       # Dark glass bento layout, WCAG AA+ contrast, 1280x720 fit
@@ -255,7 +256,7 @@ The Web UI (`tradegate ui`) runs on Python's stdlib `ThreadingHTTPServer` with z
 1. **Strategy Pattern (`SessionProvider`):**
    - `SingleSessionProvider`: local developer mode (`tradegate ui` or `--state-dir ./var/ui`).
    - `SessionManager`: hosted public demo mode (`--multi-session`), isolating every browser visitor in an independent temp directory keyed by a 32-hex `tg_sid` HttpOnly cookie (`SameSite=Lax`), with idle TTL expiration (`--session-ttl`) and LRU eviction at `--max-sessions`.
-   - `GET /healthz` and `HEAD /healthz` never allocate a session or set a cookie, so cloud health probes cannot exhaust visitor slots.
+   - `GET /healthz`, `HEAD /healthz`, `GET /api/metrics`, and `HEAD /api/metrics` never allocate a session or set a cookie, so cloud health probes and traffic polling cannot exhaust visitor slots or inflate usage counts.
 2. **Strict Boundary Validation (`ui/policy.py`):**
    - Every JSON POST body passes through frozen Pydantic v2 models (`OrderRequest`, `PolicySettings`, `KillSwitchRequest`) with `extra="forbid"`, rejecting booleans-as-numbers, out-of-range bounds, inconsistent caps (`max_position_weight_pct > max_gross_exposure_pct`), and unknown fields with `HTTP 400`.
    - Request bodies larger than `64 KiB` drain cleanly and return `HTTP 413` with `Connection: close`.

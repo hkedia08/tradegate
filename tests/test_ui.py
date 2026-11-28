@@ -510,6 +510,66 @@ def test_ui_frame_ancestors_env_for_embedded_hosting(monkeypatch: pytest.MonkeyP
         thread.join(timeout=5)
 
 
+def test_ui_metrics_endpoint_non_allocating_and_accurate() -> None:
+    server = create_ui_server(host="127.0.0.1", port=0, multi_session=True, max_sessions=4, session_ttl_seconds=600)
+    port = server.server_address[1]
+    base_url = f"http://127.0.0.1:{port}"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # Polling /api/metrics must NEVER allocate a visitor session or pollute counts
+        for _ in range(2):
+            status, m0, hdrs = _http_request_full(base_url, "GET", "/api/metrics")
+            assert status == 200
+            assert "set-cookie" not in hdrs
+            assert m0["ok"] is True
+            assert m0["active_sessions"] == 0
+            assert m0["sessions_created"] == 0
+            assert m0["page_views"] == 0
+            assert m0["last_activity_utc"] is None
+            assert m0["actions"]["scenarios_total"] == 0
+
+        # Simulate a real visitor session
+        status, _, hdrs_v1 = _http_request_full(base_url, "GET", "/")
+        assert status == 200
+        cookie = hdrs_v1["set-cookie"].split(";", 1)[0]
+
+        assert _http_request_full(base_url, "POST", "/api/scenario/valid_buy", {}, cookie=cookie)[0] == 200
+        assert _http_request_full(base_url, "POST", "/api/scenario/prompt_injection", {}, cookie=cookie)[0] == 200
+        assert _http_request_full(base_url, "POST", "/api/scenario/not_real", {}, cookie=cookie)[0] == 404
+        assert (
+            _http_request_full(
+                base_url,
+                "POST",
+                "/api/order",
+                {"symbol": "AAPL", "side": "BUY", "quantity": 5, "action": "check"},
+                cookie=cookie,
+            )[0]
+            == 200
+        )
+        assert _http_request_full(base_url, "POST", "/api/policy", {"allow_downsize": False}, cookie=cookie)[0] == 200
+        assert _http_request_full(base_url, "GET", "/api/mcp-config", cookie=cookie)[0] == 200
+        assert _http_request_full(base_url, "GET", "/api/audit/download", cookie=cookie)[0] == 200
+
+        status, m1, _ = _http_request_full(base_url, "GET", "/api/metrics")
+        assert status == 200
+        assert m1["active_sessions"] == 1
+        assert m1["sessions_created"] == 1
+        assert m1["page_views"] == 1
+        assert m1["last_activity_utc"] is not None
+        assert m1["actions"]["scenarios_total"] == 2
+        assert m1["actions"]["scenarios"] == {"prompt_injection": 1, "valid_buy": 1}
+        assert m1["actions"]["custom_orders"] == 1
+        assert m1["actions"]["policy_updates"] == 1
+        assert m1["actions"]["mcp_config_views"] == 1
+        assert m1["actions"]["audit_downloads"] == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+        server.close_resources()
+        thread.join(timeout=5)
+
+
 def test_cli_ui_argument_parsing() -> None:
     parser = build_parser()
     args = parser.parse_args(
