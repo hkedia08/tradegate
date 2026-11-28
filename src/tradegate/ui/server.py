@@ -7,6 +7,7 @@ import os
 import signal
 import threading
 import webbrowser
+from collections.abc import Callable
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,17 +16,41 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from pydantic import ValidationError
+
 from tradegate.risk.kill_switch import KillSwitchError
 
 from .policy import build_mcp_config_payload
-from .sandbox import DEFAULT_MAX_SESSIONS, DEFAULT_SESSION_TTL_SECONDS, SandboxSession, SessionManager
+from .sandbox import (
+    DEFAULT_MAX_SESSIONS,
+    DEFAULT_SESSION_TTL_SECONDS,
+    SESSION_COOKIE_NAME,
+    SandboxSession,
+    SessionManager,
+    SessionProvider,
+    SingleSessionProvider,
+)
 
-SESSION_COOKIE_NAME = "tg_sid"
 MAX_BODY_BYTES = 64 * 1024
+
+_CSP_POLICY = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
+    "base-uri 'self'; form-action 'self'"
+)
 
 _STATIC_ASSETS: dict[str, tuple[str, str]] = {
     "/assets/styles.css": ("styles.css", "text/css; charset=utf-8"),
     "/assets/app.js": ("app.js", "application/javascript; charset=utf-8"),
+}
+
+_POST_SESSION_ROUTES: dict[str, Callable[[SandboxSession, dict[str, Any]], dict[str, Any]]] = {
+    "/api/order": lambda sess, payload: sess.handle_order(payload),
+    "/api/policy": lambda sess, payload: sess.update_policy(payload),
+    "/api/kill-switch/trip": lambda sess, payload: sess.trip_kill_switch(payload),
+    "/api/kill-switch/release": lambda sess, payload: sess.release_kill_switch(payload),
+    "/api/audit/verify": lambda sess, _payload: sess.verify_audit(),
+    "/api/reset": lambda sess, _payload: {"ok": True, "state": sess.reset()},
 }
 
 
@@ -33,26 +58,26 @@ def _load_static_bytes(filename: str) -> bytes:
     return resources.files("tradegate.ui").joinpath("static", filename).read_bytes()
 
 
+def _format_validation_error(exc: ValidationError) -> str:
+    parts: list[str] = []
+    for err in exc.errors():
+        loc = ".".join(str(p) for p in err.get("loc", ()) if p != "__root__")
+        msg = str(err.get("msg", "invalid input")).removeprefix("Value error, ")
+        parts.append(f"{loc}: {msg}" if loc else msg)
+    return "; ".join(parts) or str(exc)
+
+
 class _PayloadTooLargeError(ValueError):
     """Raised when an HTTP request body exceeds :data:`MAX_BODY_BYTES`."""
 
 
 class TradeGateUIServer(ThreadingHTTPServer):
-    """ThreadingHTTPServer serving either a single persistent SandboxSession or a multi-visitor pool."""
+    """ThreadingHTTPServer delegating sandbox isolation to a :class:`SessionProvider` strategy."""
 
     allow_reuse_address = True
 
-    def __init__(
-        self,
-        server_address: tuple[str, int],
-        *,
-        session: SandboxSession | None = None,
-        session_manager: SessionManager | None = None,
-    ) -> None:
-        if (session is None) == (session_manager is None):
-            raise ValueError("Provide exactly one of session or session_manager")
-        self.session = session
-        self.session_manager = session_manager
+    def __init__(self, server_address: tuple[str, int], *, provider: SessionProvider) -> None:
+        self.provider = provider
         self.index_html = _load_static_bytes("index.html")
         self.static_assets: dict[str, tuple[str, bytes]] = {
             route: (ctype, _load_static_bytes(fname)) for route, (fname, ctype) in _STATIC_ASSETS.items()
@@ -60,10 +85,14 @@ class TradeGateUIServer(ThreadingHTTPServer):
         super().__init__(server_address, TradeGateUIHandler)
 
     def close_resources(self) -> None:
-        if self.session is not None:
-            self.session.close()
-        if self.session_manager is not None:
-            self.session_manager.close_all()
+        self.provider.close()
+
+    def __enter__(self) -> TradeGateUIServer:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.server_close()
+        self.close_resources()
 
 
 class TradeGateUIHandler(BaseHTTPRequestHandler):
@@ -86,15 +115,7 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
         return morsel.value if morsel is not None else None
 
     def _resolve_session(self) -> tuple[SandboxSession, str | None]:
-        if self.server.session is not None:
-            return self.server.session, None
-        assert self.server.session_manager is not None  # noqa: S101
-        sid, sess, is_new = self.server.session_manager.get_or_create(self._extract_cookie_sid())
-        if not is_new:
-            return sess, None
-        ttl = int(self.server.session_manager.idle_ttl_seconds)
-        cookie_hdr = f"{SESSION_COOKIE_NAME}={sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age={ttl}"
-        return sess, cookie_hdr
+        return self.server.provider.resolve(self._extract_cookie_sid())
 
     def _send_bytes(
         self,
@@ -104,6 +125,7 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
         *,
         extra_headers: dict[str, str] | None = None,
         set_cookie: str | None = None,
+        send_body: bool = True,
     ) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -112,13 +134,15 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", _CSP_POLICY)
         if set_cookie:
             self.send_header("Set-Cookie", set_cookie)
         if extra_headers:
             for k, v in extra_headers.items():
                 self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(body)
+        if send_body:
+            self.wfile.write(body)
 
     def _send_json(
         self,
@@ -127,6 +151,7 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
         *,
         set_cookie: str | None = None,
         extra_headers: dict[str, str] | None = None,
+        send_body: bool = True,
     ) -> None:
         raw = json.dumps(data, separators=(",", ":")).encode("utf-8")
         self._send_bytes(
@@ -135,6 +160,7 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
             raw,
             extra_headers=extra_headers,
             set_cookie=set_cookie,
+            send_body=send_body,
         )
 
     def _read_json_body(self) -> dict[str, Any]:
@@ -161,19 +187,20 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
             raise ValueError("JSON body must be an object")
         return parsed
 
+    def do_HEAD(self) -> None:
+        path = urlparse(self.path).path
+        if path == "/healthz":
+            self._send_json(HTTPStatus.OK, self.server.provider.health_info(), send_body=False)
+            return
+        if path in {"/", "/index.html"}:
+            self._send_bytes(HTTPStatus.OK, "text/html; charset=utf-8", self.server.index_html, send_body=False)
+            return
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": f"not found: {path}"}, send_body=False)
+
     def do_GET(self) -> None:
         path = urlparse(self.path).path
         if path == "/healthz":
-            if self.server.session_manager is not None:
-                body = {
-                    "ok": True,
-                    "mode": "multi-session",
-                    "active_sessions": self.server.session_manager.active_count(),
-                    "max_sessions": self.server.session_manager.max_sessions,
-                }
-            else:
-                body = {"ok": True, "mode": "single-session", "active_sessions": 1}
-            self._send_json(HTTPStatus.OK, body)
+            self._send_json(HTTPStatus.OK, self.server.provider.health_info())
             return
 
         if path in self.server.static_assets:
@@ -220,27 +247,13 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
         try:
             payload = self._read_json_body()
             sess, cookie = self._resolve_session()
-            if path == "/api/order":
-                self._send_json(HTTPStatus.OK, sess.handle_order(payload), set_cookie=cookie)
-                return
-            if path == "/api/policy":
-                self._send_json(HTTPStatus.OK, sess.update_policy(payload), set_cookie=cookie)
+            handler = _POST_SESSION_ROUTES.get(path)
+            if handler is not None:
+                self._send_json(HTTPStatus.OK, handler(sess, payload), set_cookie=cookie)
                 return
             if path.startswith("/api/scenario/"):
                 scenario_id = path.removeprefix("/api/scenario/").strip("/")
                 self._send_json(HTTPStatus.OK, sess.run_scenario(scenario_id), set_cookie=cookie)
-                return
-            if path == "/api/kill-switch/trip":
-                self._send_json(HTTPStatus.OK, sess.trip_kill_switch(payload), set_cookie=cookie)
-                return
-            if path == "/api/kill-switch/release":
-                self._send_json(HTTPStatus.OK, sess.release_kill_switch(payload), set_cookie=cookie)
-                return
-            if path == "/api/audit/verify":
-                self._send_json(HTTPStatus.OK, sess.verify_audit(), set_cookie=cookie)
-                return
-            if path == "/api/reset":
-                self._send_json(HTTPStatus.OK, {"ok": True, "state": sess.reset()}, set_cookie=cookie)
                 return
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"not found: {path}"}, set_cookie=cookie)
         except _PayloadTooLargeError as exc:
@@ -251,6 +264,8 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
             )
         except KeyError as exc:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc.args[0])}, set_cookie=cookie)
+        except ValidationError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": _format_validation_error(exc)}, set_cookie=cookie)
         except (ValueError, KillSwitchError, json.JSONDecodeError) as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)}, set_cookie=cookie)
         except Exception as exc:  # pragma: no cover - defensive fail-closed JSON response
@@ -271,21 +286,18 @@ def create_ui_server(
     session_ttl_seconds: float = DEFAULT_SESSION_TTL_SECONDS,
 ) -> TradeGateUIServer:
     """Create a bound :class:`TradeGateUIServer` ready for ``serve_forever()``."""
+    provider: SessionProvider
     if multi_session:
         if state_dir is not None:
             raise ValueError("--multi-session cannot be combined with --state-dir")
-        manager = SessionManager(max_sessions=max_sessions, idle_ttl_seconds=session_ttl_seconds)
-        try:
-            return TradeGateUIServer((host, port), session_manager=manager)
-        except Exception:
-            manager.close_all()
-            raise
+        provider = SessionManager(max_sessions=max_sessions, idle_ttl_seconds=session_ttl_seconds)
+    else:
+        provider = SingleSessionProvider(SandboxSession(state_dir=state_dir))
 
-    session = SandboxSession(state_dir=state_dir)
     try:
-        return TradeGateUIServer((host, port), session=session)
+        return TradeGateUIServer((host, port), provider=provider)
     except Exception:
-        session.close()
+        provider.close()
         raise
 
 
@@ -301,39 +313,30 @@ def run_ui_server(
 ) -> int:
     """Start the interactive TradeGate Web UI server and block until interrupted."""
     resolved_port = port if port is not None else int(os.environ.get("PORT", "8790"))
-    server = create_ui_server(
+    with create_ui_server(
         host=host,
         port=resolved_port,
         state_dir=state_dir,
         multi_session=multi_session,
         max_sessions=max_sessions,
         session_ttl_seconds=session_ttl_seconds,
-    )
-    bound_host, bound_port = server.server_address[:2]
-    url = f"http://{bound_host}:{bound_port}"
-    print(f"TradeGate Execution Firewall UI -> {url}")
-    if multi_session:
-        print(
-            f"Sandbox Mode                    -> multi-session "
-            f"(max={max_sessions}, ttl={int(session_ttl_seconds)}s)"
-        )
-    elif server.session is not None:
-        print(f"Paper Sandbox State Dir         -> {server.session.work_dir}")
-    print("Press Ctrl+C to stop.")
+    ) as server:
+        bound_host, bound_port = server.server_address[:2]
+        url = f"http://{bound_host}:{bound_port}"
+        print(f"TradeGate Execution Firewall UI -> {url}")
+        print(server.provider.describe())
+        print("Press Ctrl+C to stop.")
 
-    def _handle_sigterm(_signum: int, _frame: object) -> None:
-        threading.Thread(target=server.shutdown, daemon=True).start()
+        def _handle_sigterm(_signum: int, _frame: object) -> None:
+            threading.Thread(target=server.shutdown, daemon=True).start()
 
-    if hasattr(signal, "SIGTERM"):
-        signal.signal(signal.SIGTERM, _handle_sigterm)
+        if hasattr(signal, "SIGTERM"):
+            signal.signal(signal.SIGTERM, _handle_sigterm)
 
-    if open_browser:
-        threading.Timer(0.35, lambda: webbrowser.open(url)).start()
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
-        server.close_resources()
+        if open_browser:
+            threading.Timer(0.35, lambda: webbrowser.open(url)).start()
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
     return 0

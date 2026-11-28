@@ -96,8 +96,7 @@ class AccountState:
             equity_history={date.fromisoformat(k): Decimal(v) for k, v in data.get("equity_history", {}).items()},
             orders={k: OrderRecord.from_json(v) for k, v in data.get("orders", {}).items()},
             strategy_books={
-                s: {k: as_quantity(q) for k, q in book.items()}
-                for s, book in data.get("strategy_books", {}).items()
+                s: {k: as_quantity(q) for k, q in book.items()} for s, book in data.get("strategy_books", {}).items()
             },
         )
 

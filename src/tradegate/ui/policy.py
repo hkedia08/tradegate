@@ -1,16 +1,17 @@
-"""Sandbox configuration, editable policy model, and copy-paste MCP client config."""
+"""Sandbox configuration, frozen Pydantic boundary schemas, and copy-paste MCP client config."""
 
 from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from datetime import time as dtime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from tradegate.core.models import Market, TradingMode
 from tradegate.risk.config import (
@@ -40,16 +41,85 @@ DEFAULT_PRICES: dict[str, Decimal] = {
 }
 
 
-@dataclass(frozen=True)
-class PolicySettings:
+class _StrictSchema(BaseModel):
+    """Base for immutable HTTP boundary schemas (forbids unknown fields)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+def _reject_bool_numeric(value: Any, field_name: str) -> Any:
+    if isinstance(value, bool):
+        raise ValueError(f"invalid {field_name}: {value!r}")
+    return value
+
+
+class PolicySettings(_StrictSchema):
     """User-editable risk policy controls backed by Pydantic-validated :class:`RiskConfig`."""
 
-    max_position_weight_pct: Decimal = Decimal("20")
-    max_order_pct_equity_pct: Decimal = Decimal("20")
-    max_gross_exposure_pct: Decimal = Decimal("100")
-    max_orders_per_day: int = 50
+    max_position_weight_pct: Decimal = Field(default=Decimal("20"), ge=Decimal("1"), le=Decimal("100"))
+    max_order_pct_equity_pct: Decimal = Field(default=Decimal("20"), ge=Decimal("1"), le=Decimal("100"))
+    max_gross_exposure_pct: Decimal = Field(default=Decimal("100"), ge=Decimal("10"), le=Decimal("100"))
+    max_orders_per_day: int = Field(default=50, ge=1, le=500)
     allow_downsize: bool = True
     blocked_symbols: tuple[str, ...] = ()
+
+    @field_validator("max_position_weight_pct", "max_order_pct_equity_pct", "max_gross_exposure_pct", mode="before")
+    @classmethod
+    def _parse_pct(cls, value: Any, info: Any) -> Decimal:
+        _reject_bool_numeric(value, info.field_name)
+        try:
+            dec = Decimal(str(value))
+        except InvalidOperation as exc:
+            raise ValueError(f"invalid {info.field_name}: {value!r}") from exc
+        if not dec.is_finite():
+            raise ValueError(f"{info.field_name} must be finite")
+        return dec.quantize(Decimal("0.01")) if dec != dec.to_integral_value() else dec
+
+    @field_validator("max_orders_per_day", mode="before")
+    @classmethod
+    def _parse_max_orders(cls, value: Any) -> int:
+        _reject_bool_numeric(value, "max_orders_per_day")
+        try:
+            dec = Decimal(str(value))
+        except InvalidOperation as exc:
+            raise ValueError(f"invalid max_orders_per_day: {value!r}") from exc
+        if dec != dec.to_integral_value():
+            raise ValueError("max_orders_per_day must be a whole integer between 1 and 500")
+        return int(dec)
+
+    @field_validator("allow_downsize", mode="before")
+    @classmethod
+    def _strict_bool(cls, value: Any) -> bool:
+        if not isinstance(value, bool):
+            raise ValueError("allow_downsize must be a boolean")
+        return value
+
+    @field_validator("blocked_symbols", mode="before")
+    @classmethod
+    def _parse_blocked(cls, value: Any) -> tuple[str, ...]:
+        if isinstance(value, str):
+            items = [part.strip().upper() for part in value.split(",") if part.strip()]
+        elif isinstance(value, (list, tuple)):
+            items = [str(part).strip().upper() for part in value if str(part).strip()]
+        else:
+            raise ValueError("blocked_symbols must be a list of ticker symbols or comma-separated string")
+        deduped: list[str] = []
+        for sym in items:
+            if not SYMBOL_RE.match(sym):
+                raise ValueError(f"invalid blocked symbol: {sym!r}")
+            if sym not in deduped:
+                deduped.append(sym)
+        if len(deduped) > 20:
+            raise ValueError("blocked_symbols accepts at most 20 symbols")
+        return tuple(deduped)
+
+    @model_validator(mode="after")
+    def _check_bounds_consistency(self) -> PolicySettings:
+        if self.max_position_weight_pct > self.max_gross_exposure_pct:
+            raise ValueError("Max per-stock limit cannot exceed max total invested limit.")
+        if self.max_order_pct_equity_pct > self.max_gross_exposure_pct:
+            raise ValueError("Max single-trade limit cannot exceed max total invested limit.")
+        return self
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -63,78 +133,97 @@ class PolicySettings:
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any], *, base: PolicySettings) -> PolicySettings:
-        def _parse_pct(key: str, low: Decimal, high: Decimal, default: Decimal) -> Decimal:
-            if key not in payload or payload[key] is None or str(payload[key]).strip() == "":
-                return default
-            raw = payload[key]
-            if isinstance(raw, bool):
-                raise ValueError(f"{key} must be a number between {low} and {high}")
-            try:
-                val = Decimal(str(raw))
-            except InvalidOperation as exc:
-                raise ValueError(f"invalid {key}: {raw!r}") from exc
-            if val < low or val > high:
-                raise ValueError(f"{key} must be between {low} and {high}")
-            return val.quantize(Decimal("0.01")) if val != val.to_integral_value() else val
+        """Merge partial ``payload`` updates onto ``base`` and validate strictly."""
+        merged = base.model_dump()
+        for key, val in payload.items():
+            if val is None or (isinstance(val, str) and val.strip() == "" and key != "blocked_symbols"):
+                continue
+            merged[key] = val
+        return cls.model_validate(merged)
 
-        pos_pct = _parse_pct("max_position_weight_pct", Decimal("1"), Decimal("100"), base.max_position_weight_pct)
-        ord_pct = _parse_pct("max_order_pct_equity_pct", Decimal("1"), Decimal("100"), base.max_order_pct_equity_pct)
-        gross_pct = _parse_pct("max_gross_exposure_pct", Decimal("10"), Decimal("100"), base.max_gross_exposure_pct)
-        if pos_pct > gross_pct:
-            raise ValueError("Max per-stock limit cannot exceed max total invested limit.")
-        if ord_pct > gross_pct:
-            raise ValueError("Max single-trade limit cannot exceed max total invested limit.")
 
-        if "max_orders_per_day" not in payload or payload["max_orders_per_day"] is None:
-            max_orders = base.max_orders_per_day
-        else:
-            raw_mo = payload["max_orders_per_day"]
-            if isinstance(raw_mo, bool):
-                raise ValueError("max_orders_per_day must be an integer between 1 and 500")
-            try:
-                mo_dec = Decimal(str(raw_mo))
-            except InvalidOperation as exc:
-                raise ValueError(f"invalid max_orders_per_day: {raw_mo!r}") from exc
-            if mo_dec != mo_dec.to_integral_value() or mo_dec < 1 or mo_dec > 500:
-                raise ValueError("max_orders_per_day must be an integer between 1 and 500")
-            max_orders = int(mo_dec)
+class OrderRequest(_StrictSchema):
+    """Strict boundary schema for ``POST /api/order``."""
 
-        if "allow_downsize" not in payload or payload["allow_downsize"] is None:
-            allow_downsize = base.allow_downsize
-        else:
-            raw_ds = payload["allow_downsize"]
-            if not isinstance(raw_ds, bool):
-                raise ValueError("allow_downsize must be a boolean")
-            allow_downsize = raw_ds
+    action: Literal["check", "submit"] = "submit"
+    symbol: str
+    side: Literal["BUY", "SELL"] = "BUY"
+    quantity: int
+    order_type: Literal["MARKET", "LIMIT"] = "MARKET"
+    limit_price: Decimal | None = None
+    client_order_id: str = ""
+    strategy_id: str = "agent"
 
-        if "blocked_symbols" not in payload or payload["blocked_symbols"] is None:
-            blocked = base.blocked_symbols
-        else:
-            raw_blocked = payload["blocked_symbols"]
-            if isinstance(raw_blocked, str):
-                items = [part.strip().upper() for part in raw_blocked.split(",") if part.strip()]
-            elif isinstance(raw_blocked, list):
-                items = [str(part).strip().upper() for part in raw_blocked if str(part).strip()]
-            else:
-                raise ValueError("blocked_symbols must be a list of ticker symbols or comma-separated string")
-            deduped: list[str] = []
-            for sym in items:
-                if not SYMBOL_RE.match(sym):
-                    raise ValueError(f"invalid blocked symbol: {sym!r}")
-                if sym not in deduped:
-                    deduped.append(sym)
-            if len(deduped) > 20:
-                raise ValueError("blocked_symbols accepts at most 20 symbols")
-            blocked = tuple(deduped)
+    @field_validator("action", mode="before")
+    @classmethod
+    def _norm_action(cls, value: Any) -> str:
+        return str(value).strip().lower()
 
-        return cls(
-            max_position_weight_pct=pos_pct,
-            max_order_pct_equity_pct=ord_pct,
-            max_gross_exposure_pct=gross_pct,
-            max_orders_per_day=max_orders,
-            allow_downsize=allow_downsize,
-            blocked_symbols=blocked,
-        )
+    @field_validator("symbol", mode="before")
+    @classmethod
+    def _norm_symbol(cls, value: Any) -> str:
+        sym = str(value).strip().upper()
+        if not sym or not SYMBOL_RE.match(sym):
+            raise ValueError("valid symbol is required")
+        return sym
+
+    @field_validator("side", "order_type", mode="before")
+    @classmethod
+    def _norm_upper(cls, value: Any) -> str:
+        return str(value).strip().upper()
+
+    @field_validator("quantity", mode="before")
+    @classmethod
+    def _parse_quantity(cls, value: Any) -> int:
+        _reject_bool_numeric(value, "quantity")
+        if value is None or str(value).strip() == "":
+            raise ValueError("quantity is required")
+        try:
+            dec = Decimal(str(value))
+        except InvalidOperation as exc:
+            raise ValueError(f"invalid quantity: {value!r}") from exc
+        if dec != dec.to_integral_value() or dec <= 0:
+            raise ValueError("quantity must be a positive whole integer")
+        return int(dec)
+
+    @field_validator("limit_price", mode="before")
+    @classmethod
+    def _parse_limit(cls, value: Any) -> Decimal | None:
+        if value is None or str(value).strip() == "":
+            return None
+        _reject_bool_numeric(value, "limit_price")
+        try:
+            dec = Decimal(str(value))
+        except InvalidOperation as exc:
+            raise ValueError(f"invalid limit_price: {value!r}") from exc
+        if not dec.is_finite():
+            raise ValueError("limit_price must be finite")
+        return dec
+
+    @field_validator("client_order_id", "strategy_id", mode="before")
+    @classmethod
+    def _strip_text(cls, value: Any) -> str:
+        return "" if value is None else str(value).strip()
+
+    @model_validator(mode="after")
+    def _validate_limit_requirement(self) -> OrderRequest:
+        if self.order_type == "LIMIT" and self.limit_price is None:
+            raise ValueError("limit_price is required for LIMIT orders")
+        if self.order_type == "MARKET" and self.limit_price is not None:
+            raise ValueError("MARKET orders must not specify limit_price")
+        return self
+
+
+class KillSwitchRequest(_StrictSchema):
+    """Strict boundary schema for ``POST /api/kill-switch/{trip,release}``."""
+
+    reason: str = ""
+    actor: str = "operator"
+
+    @field_validator("reason", "actor", mode="before")
+    @classmethod
+    def _strip(cls, value: Any) -> str:
+        return "" if value is None else str(value).strip()
 
 
 def build_sandbox_config(root: Path, policy: PolicySettings) -> RiskConfig:

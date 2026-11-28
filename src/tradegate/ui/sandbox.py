@@ -11,9 +11,9 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from datetime import time as dtime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from tradegate.brokers.local_paper import LocalPaperBroker
 from tradegate.core.models import AccountSnapshot, Instrument, Market
@@ -27,7 +27,8 @@ from .policy import (
     DEFAULT_PRICES,
     INITIAL_CASH,
     NYSE_TZ,
-    SYMBOL_RE,
+    KillSwitchRequest,
+    OrderRequest,
     PolicySettings,
     build_sandbox_config,
 )
@@ -35,6 +36,7 @@ from .scenarios import SCENARIO_HANDLERS, classify_order_verdict
 
 DEFAULT_MAX_SESSIONS = 64
 DEFAULT_SESSION_TTL_SECONDS = 1800
+SESSION_COOKIE_NAME = "tg_sid"
 _SID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 _SANDBOX_FILES = (
@@ -116,6 +118,12 @@ class SandboxSession:
             self.gateway.close()
             if self._owns_dir:
                 shutil.rmtree(self.work_dir, ignore_errors=True)
+
+    def __enter__(self) -> SandboxSession:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
 
     def reset(self) -> dict[str, Any]:
         with self._lock:
@@ -280,71 +288,35 @@ class SandboxSession:
             }
 
     def handle_order(self, payload: dict[str, Any]) -> dict[str, Any]:
-        action = str(payload.get("action", "submit")).strip().lower()
-        if action not in {"check", "submit"}:
-            raise ValueError("action must be 'check' or 'submit'")
-
-        symbol = str(payload.get("symbol", "")).strip().upper()
-        if not symbol or not SYMBOL_RE.match(symbol):
-            raise ValueError("valid symbol is required")
-
-        side = str(payload.get("side", "BUY")).strip().upper()
-        if side not in {"BUY", "SELL"}:
-            raise ValueError("side must be 'BUY' or 'SELL'")
-
-        order_type = str(payload.get("order_type", "MARKET")).strip().upper()
-        if order_type not in {"MARKET", "LIMIT"}:
-            raise ValueError("order_type must be 'MARKET' or 'LIMIT'")
-
-        raw_qty = payload.get("quantity")
-        if raw_qty is None or str(raw_qty).strip() == "" or isinstance(raw_qty, bool):
-            raise ValueError(f"invalid quantity: {raw_qty!r}")
-        try:
-            qty_dec = Decimal(str(raw_qty))
-            if qty_dec != qty_dec.to_integral_value() or qty_dec <= 0:
-                raise ValueError("quantity must be a positive whole integer")
-            quantity = int(qty_dec)
-        except InvalidOperation as exc:
-            raise ValueError(f"invalid quantity: {raw_qty!r}") from exc
-
-        limit_price: Decimal | None = None
-        if order_type == "LIMIT":
-            raw_limit = payload.get("limit_price")
-            if raw_limit is None or str(raw_limit).strip() == "" or isinstance(raw_limit, bool):
-                raise ValueError("limit_price is required for LIMIT orders")
-            try:
-                limit_price = Decimal(str(raw_limit))
-            except InvalidOperation as exc:
-                raise ValueError(f"invalid limit_price: {raw_limit!r}") from exc
-
-        strategy_id = str(payload.get("strategy_id", "agent")).strip() or "agent"
+        req = OrderRequest.model_validate(payload)
+        strategy_id = req.strategy_id or "agent"
 
         with self._lock:
             self.tick()
-            raw_coid = str(payload.get("client_order_id", "")).strip()
+            raw_coid = req.client_order_id
             if not raw_coid:
                 self._manual_seq += 1
                 raw_coid = f"desk-ord-{self._manual_seq:03d}"
 
             t0 = time.perf_counter()
-            if action == "check":
+            if req.action == "check":
                 res = self.gateway.check_order(
                     client_order_id=raw_coid,
-                    symbol=symbol,
-                    side=side,
-                    quantity=quantity,
-                    order_type=order_type,
-                    limit_price=limit_price,
+                    symbol=req.symbol,
+                    side=req.side,
+                    quantity=req.quantity,
+                    order_type=req.order_type,
+                    limit_price=req.limit_price,
                     strategy_id=strategy_id,
                 )
             else:
                 res = self.gateway.submit_guarded_order(
                     client_order_id=raw_coid,
-                    symbol=symbol,
-                    side=side,
-                    quantity=quantity,
-                    order_type=order_type,
-                    limit_price=limit_price,
+                    symbol=req.symbol,
+                    side=req.side,
+                    quantity=req.quantity,
+                    order_type=req.order_type,
+                    limit_price=req.limit_price,
                     strategy_id=strategy_id,
                 )
             latency_ms = round((time.perf_counter() - t0) * 1000, 3)
@@ -354,18 +326,18 @@ class SandboxSession:
             elif res.get("adjusted_quantity") is not None:
                 executed_qty = res["adjusted_quantity"]
             else:
-                executed_qty = quantity if res["approved"] else 0
+                executed_qty = req.quantity if res["approved"] else 0
 
             return {
                 "kind": "order",
-                "action": action,
-                "verdict": classify_order_verdict(action, res),
+                "action": req.action,
+                "verdict": classify_order_verdict(req.action, res),
                 "approved": res["approved"],
                 "submitted": res.get("submitted", False),
                 "client_order_id": res["client_order_id"],
-                "symbol": symbol,
-                "side": side,
-                "order_type": order_type,
+                "symbol": req.symbol,
+                "side": req.side,
+                "order_type": req.order_type,
                 "requested_quantity": res["requested_quantity"],
                 "adjusted_quantity": res["adjusted_quantity"],
                 "executed_quantity": executed_qty,
@@ -389,10 +361,9 @@ class SandboxSession:
             return result
 
     def trip_kill_switch(self, payload: dict[str, Any]) -> dict[str, Any]:
-        reason = str(payload.get("reason", "Manual operator emergency halt")).strip()
-        actor = str(payload.get("actor", "operator")).strip() or "operator"
-        if not reason:
-            raise ValueError("reason is required")
+        req = KillSwitchRequest.model_validate(payload)
+        reason = req.reason or "Manual operator emergency halt"
+        actor = req.actor or "operator"
         with self._lock:
             self.tick()
             t0 = time.perf_counter()
@@ -410,12 +381,12 @@ class SandboxSession:
             }
 
     def release_kill_switch(self, payload: dict[str, Any]) -> dict[str, Any]:
-        reason = str(payload.get("reason", "")).strip()
-        actor = str(payload.get("actor", "operator")).strip() or "operator"
+        req = KillSwitchRequest.model_validate(payload)
+        actor = req.actor or "operator"
         with self._lock:
             self.tick()
             t0 = time.perf_counter()
-            res = self.gateway.release_kill_switch(reason=reason, actor=actor)
+            res = self.gateway.release_kill_switch(reason=req.reason, actor=actor)
             latency_ms = round((time.perf_counter() - t0) * 1000, 3)
             return {
                 "kind": "kill_switch",
@@ -423,7 +394,7 @@ class SandboxSession:
                 "verdict": "KILL_SWITCH_RELEASED",
                 "kill_switch": res,
                 "audit_hash": res["audit_hash"],
-                "reasons": [f"kill switch cleared by {actor}: {reason}"],
+                "reasons": [f"kill switch cleared by {actor}: {req.reason}"],
                 "latency_ms": latency_ms,
                 "state": self.get_state(),
             }
@@ -442,6 +413,40 @@ class SandboxSession:
                 "latency_ms": latency_ms,
                 "state": self.get_state(),
             }
+
+
+class SessionProvider(Protocol):
+    """Strategy interface decoupling HTTP handlers from single- vs. multi-session lifecycle."""
+
+    def resolve(self, sid: str | None) -> tuple[SandboxSession, str | None]: ...
+    def health_info(self) -> dict[str, Any]: ...
+    def describe(self) -> str: ...
+    def close(self) -> None: ...
+
+
+class SingleSessionProvider:
+    """Provides a single persistent or temporary :class:`SandboxSession`."""
+
+    def __init__(self, session: SandboxSession) -> None:
+        self.session = session
+
+    def resolve(self, sid: str | None) -> tuple[SandboxSession, str | None]:
+        return self.session, None
+
+    def health_info(self) -> dict[str, Any]:
+        return {"ok": True, "mode": "single-session", "active_sessions": 1}
+
+    def describe(self) -> str:
+        return f"Paper Sandbox State Dir         -> {self.session.work_dir}"
+
+    def close(self) -> None:
+        self.session.close()
+
+    def __enter__(self) -> SingleSessionProvider:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
 
 
 @dataclass
@@ -498,9 +503,40 @@ class SessionManager:
             self._sessions[new_sid] = _ManagedSession(session=session, last_access=now)
             return new_sid, session, True
 
+    def resolve(self, sid: str | None) -> tuple[SandboxSession, str | None]:
+        resolved_sid, sess, is_new = self.get_or_create(sid)
+        if not is_new:
+            return sess, None
+        ttl = int(self.idle_ttl_seconds)
+        cookie_hdr = f"{SESSION_COOKIE_NAME}={resolved_sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age={ttl}"
+        return sess, cookie_hdr
+
+    def health_info(self) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "mode": "multi-session",
+            "active_sessions": self.active_count(),
+            "max_sessions": self.max_sessions,
+        }
+
+    def describe(self) -> str:
+        return (
+            f"Sandbox Mode                    -> multi-session "
+            f"(max={self.max_sessions}, ttl={int(self.idle_ttl_seconds)}s)"
+        )
+
     def close_all(self) -> None:
         with self._lock:
             items = list(self._sessions.values())
             self._sessions.clear()
         for item in items:
             item.session.close()
+
+    def close(self) -> None:
+        self.close_all()
+
+    def __enter__(self) -> SessionManager:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()

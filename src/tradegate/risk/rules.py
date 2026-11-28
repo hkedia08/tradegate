@@ -184,9 +184,7 @@ def rule_order_age(ctx: CheckContext) -> list[str]:
         return out
     snap_age = ctx.now - as_of
     if snap_age > timedelta(seconds=limits.max_account_age_seconds):
-        out.append(
-            f"account snapshot: {int(snap_age.total_seconds())}s old (max {limits.max_account_age_seconds}s)"
-        )
+        out.append(f"account snapshot: {int(snap_age.total_seconds())}s old (max {limits.max_account_age_seconds}s)")
     elif -snap_age > timedelta(seconds=limits.max_clock_skew_seconds):
         out.append(f"account snapshot: as_of {int(-snap_age.total_seconds())}s in the future")
     return out
@@ -205,9 +203,7 @@ def rule_reconciliation(ctx: CheckContext) -> list[str]:
 def rule_valuation(ctx: CheckContext) -> list[str]:
     if not ctx.is_buy or not ctx.missing_prices:
         return []
-    return [
-        f"valuation: no price for held {', '.join(ctx.missing_prices)}; buys blocked until all holdings are priced"
-    ]
+    return [f"valuation: no price for held {', '.join(ctx.missing_prices)}; buys blocked until all holdings are priced"]
 
 
 def rule_attribution(ctx: CheckContext) -> list[str]:
@@ -422,10 +418,7 @@ def size_strategy_allocation(ctx: CheckContext, qty: Quantity) -> str | None:
     used = ctx.strategy_mv + ctx.pending_buy_strategy + ctx.notional(qty)
     cap = allocation * ctx.equity
     if used > cap:
-        return (
-            f"strategy allocation: {ctx.order.strategy_id} would use {used:.2f} "
-            f"of {cap:.2f} ({_pct(allocation)})"
-        )
+        return f"strategy allocation: {ctx.order.strategy_id} would use {used:.2f} of {cap:.2f} ({_pct(allocation)})"
     return None
 
 

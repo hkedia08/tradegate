@@ -92,8 +92,7 @@ class MarketClock:
         lead = nxt.astimezone(UTC) - now.astimezone(UTC)
         if lead < timedelta(minutes=self.config.moo_cutoff_minutes):
             return (
-                f"market hours: MOO cutoff passed ({self.config.moo_cutoff_minutes} min before "
-                f"{nxt:%Y-%m-%d %H:%M %Z})"
+                f"market hours: MOO cutoff passed ({self.config.moo_cutoff_minutes} min before {nxt:%Y-%m-%d %H:%M %Z})"
             )
         if lead > timedelta(hours=float(self.config.moo_max_lead_hours)):
             return (

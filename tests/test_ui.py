@@ -241,9 +241,7 @@ def test_ui_all_seven_scenarios_and_kill_switch_and_reset(ui_server: tuple[str, 
     assert rv["verification"]["ok"] is True
 
     # Release kill switch rejects short reason (< 5 chars), succeeds with valid reason
-    status, bad_rel = _http_request(
-        base_url, "POST", "/api/kill-switch/release", {"reason": "ok", "actor": "operator"}
-    )
+    status, bad_rel = _http_request(base_url, "POST", "/api/kill-switch/release", {"reason": "ok", "actor": "operator"})
     assert status == 400
     assert "error" in bad_rel
 
@@ -286,18 +284,40 @@ def test_ui_all_seven_scenarios_and_kill_switch_and_reset(ui_server: tuple[str, 
 def test_ui_live_policy_audit_download_and_mcp_config(ui_server: tuple[str, Path], tmp_path: Path) -> None:
     base_url, _ = ui_server
 
-    # Security headers & MCP config endpoint
+    # Security headers (including strict CSP) & MCP config endpoint
     status, mcp, hdrs = _http_request_full(base_url, "GET", "/api/mcp-config")
     assert status == 200
     assert hdrs.get("x-content-type-options") == "nosniff"
     assert hdrs.get("x-frame-options") == "DENY"
+    csp = hdrs.get("content-security-policy", "")
+    assert "script-src 'self'" in csp
+    assert "frame-ancestors 'none'" in csp
     assert "tradegate-mcp" in mcp["local_mcp_json"]
     assert "alpaca-paper" in mcp["alpaca_mcp_json"]
 
-    # Invalid policy bounds must fail with 400 and leave live policy untouched
+    # HEAD /healthz works for load-balancer probes with empty body
+    head_req = urllib.request.Request(f"{base_url}/healthz", method="HEAD")  # noqa: S310
+    with urllib.request.urlopen(head_req, timeout=10) as head_resp:  # noqa: S310
+        assert head_resp.status == 200
+        assert head_resp.read() == b""
+
+    # Invalid policy bounds & unknown fields (extra="forbid") fail with 400
     status, err = _http_request(base_url, "POST", "/api/policy", {"max_position_weight_pct": 0})
     assert status == 400
-    assert "between" in err["error"].lower()
+    assert "max_position_weight_pct" in err["error"].lower()
+
+    status, err_extra = _http_request(base_url, "POST", "/api/policy", {"unknown_knob": 42})
+    assert status == 400
+    assert "unknown_knob" in err_extra["error"].lower()
+
+    status, err_order_extra = _http_request(
+        base_url,
+        "POST",
+        "/api/order",
+        {"symbol": "AAPL", "side": "BUY", "quantity": 5, "bogus_field": 1},
+    )
+    assert status == 400
+    assert "bogus_field" in err_order_extra["error"].lower()
 
     status, err_sym = _http_request(base_url, "POST", "/api/policy", {"blocked_symbols": ["BAD$SYM"]})
     assert status == 400
@@ -404,9 +424,7 @@ def test_ui_multi_session_isolation_eviction_and_healthz() -> None:
 
         # Forged/path-traversal cookie is rejected and transparently replaced with a fresh hex session
         # This also triggers LRU eviction since max_sessions=2 (evicts Visitor A)
-        status, state_c, hdrs_c = _http_request_full(
-            base_url, "GET", "/api/state", cookie="tg_sid=../../etc/passwd"
-        )
+        status, state_c, hdrs_c = _http_request_full(base_url, "GET", "/api/state", cookie="tg_sid=../../etc/passwd")
         assert status == 200
         cookie_c = hdrs_c["set-cookie"].split(";", 1)[0]
         assert cookie_c not in {cookie_a, cookie_b}

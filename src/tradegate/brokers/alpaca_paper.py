@@ -62,9 +62,7 @@ def validate_paper_base_url(base_url: str) -> str:
     parsed = urlparse(cleaned)
     host = (parsed.hostname or "").lower()
     if parsed.scheme != "https":
-        raise LiveEndpointRefusedError(
-            f"AlpacaPaperBroker requires HTTPS paper endpoint; refused URL {base_url!r}"
-        )
+        raise LiveEndpointRefusedError(f"AlpacaPaperBroker requires HTTPS paper endpoint; refused URL {base_url!r}")
     if parsed.username or parsed.password or parsed.port is not None:
         raise LiveEndpointRefusedError(
             f"AlpacaPaperBroker refuses URLs with embedded credentials or custom ports: {base_url!r}"
@@ -206,9 +204,7 @@ class AlpacaPaperBroker:
         if order.mode is TradingMode.LIVE:
             raise LiveEndpointRefusedError("AlpacaPaperBroker refuses LIVE orders.")
         if order.mode is not TradingMode.PAPER:
-            raise OrderRejectedError(
-                f"AlpacaPaperBroker only accepts PAPER orders, got {order.mode.value}"
-            )
+            raise OrderRejectedError(f"AlpacaPaperBroker only accepts PAPER orders, got {order.mode.value}")
         order_type_map = {
             OrderType.MARKET: ("market", "day"),
             OrderType.LIMIT: ("limit", "day"),
@@ -267,11 +263,14 @@ class AlpacaPaperBroker:
         return _ALPACA_STATUS_MAP.get(str(order_data.get("status", "")).lower(), OrderStatus.SUBMITTED)
 
     def get_fills(self, since: datetime) -> list[Fill]:
-        activities = self._request(
-            "GET",
-            "/v2/account/activities/FILL",
-            params={"after": since.isoformat()},
-        ) or []
+        activities = (
+            self._request(
+                "GET",
+                "/v2/account/activities/FILL",
+                params={"after": since.isoformat()},
+            )
+            or []
+        )
         fills: list[Fill] = []
         for act in activities:
             ts = _parse_iso(act.get("transaction_time"), self._clock())

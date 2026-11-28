@@ -44,9 +44,7 @@ from .state import AccountState, OrderRecord, RiskState, RiskStateError, RiskSta
 ZERO = Decimal("0")
 ONE = Decimal("1")
 FxRateFn = Callable[[str, str], Decimal | None]
-TERMINAL_STATUSES = frozenset(
-    {OrderStatus.FILLED, OrderStatus.CANCELLED, OrderStatus.REJECTED, OrderStatus.EXPIRED}
-)
+TERMINAL_STATUSES = frozenset({OrderStatus.FILLED, OrderStatus.CANCELLED, OrderStatus.REJECTED, OrderStatus.EXPIRED})
 Valuation = tuple[dict[str, Decimal], dict[str, Quantity], dict[str, Instrument], tuple[str, ...]]
 
 
@@ -783,11 +781,7 @@ class DefaultRiskEngine:
         unattributed: tuple[str, ...] = ()
         if self.config.strategies.allocations:
             unattributed = tuple(
-                sorted(
-                    k
-                    for k in held_keys
-                    if held[k] > sum(book.get(k, 0) for book in acct.strategy_books.values())
-                )
+                sorted(k for k in held_keys if held[k] > sum(book.get(k, 0) for book in acct.strategy_books.values()))
             )
         market_records = [
             r for r in acct.orders.values() if r.market == inst.market.value and r.trading_day == market_day

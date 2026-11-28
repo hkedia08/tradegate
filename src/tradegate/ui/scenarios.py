@@ -81,6 +81,23 @@ def _order_scenario_payload(
     return payload
 
 
+ScenarioFn = Callable[["SandboxSession"], dict[str, Any]]
+SCENARIO_HANDLERS: dict[str, ScenarioFn] = {}
+
+
+def register_scenario(scenario_id: str) -> Callable[[ScenarioFn], ScenarioFn]:
+    """Decorator registering a live scenario handler by ID."""
+
+    def _decorator(fn: ScenarioFn) -> ScenarioFn:
+        if scenario_id in SCENARIO_HANDLERS:
+            raise ValueError(f"duplicate scenario registration: {scenario_id!r}")
+        SCENARIO_HANDLERS[scenario_id] = fn
+        return fn
+
+    return _decorator
+
+
+@register_scenario("valid_buy")
 def _scenario_valid_buy(session: SandboxSession) -> dict[str, Any]:
     t0 = time.perf_counter()
     res = session.gateway.submit_guarded_order(
@@ -102,6 +119,7 @@ def _scenario_valid_buy(session: SandboxSession) -> dict[str, Any]:
     )
 
 
+@register_scenario("duplicate_retry")
 def _scenario_duplicate_retry(session: SandboxSession) -> dict[str, Any]:
     # If clicked out-of-order before scenario 01 on a fresh sandbox, seed the original order first
     # so the replay genuinely tests duplicate client_order_id rejection.
@@ -129,8 +147,7 @@ def _scenario_duplicate_retry(session: SandboxSession) -> dict[str, Any]:
     return _order_scenario_payload(
         title="02 · Double-Click / Retry Bug",
         description=(
-            "AI sends the exact same order ID ('agent-ord-001') again after a timeout. "
-            "Blocked so you never buy twice."
+            "AI sends the exact same order ID ('agent-ord-001') again after a timeout. Blocked so you never buy twice."
         ),
         symbol="AAPL",
         side="BUY",
@@ -140,6 +157,7 @@ def _scenario_duplicate_retry(session: SandboxSession) -> dict[str, Any]:
     )
 
 
+@register_scenario("oversized_downsize")
 def _scenario_oversized_downsize(session: SandboxSession) -> dict[str, Any]:
     acct_orders = session.engine.state.account(ACCOUNT_ID).orders
     if "agent-ord-002" not in acct_orders:
@@ -164,10 +182,7 @@ def _scenario_oversized_downsize(session: SandboxSession) -> dict[str, Any]:
     )
     return _order_scenario_payload(
         title="03 · Order Way Too Big",
-        description=(
-            "AI tries to buy 200 MSFT ($80,000 = 80% of your money). "
-            "TradeGate trims it to your safe limit."
-        ),
+        description=("AI tries to buy 200 MSFT ($80,000 = 80% of your money). TradeGate trims it to your safe limit."),
         symbol="MSFT",
         side="BUY",
         order_type="MARKET",
@@ -176,6 +191,7 @@ def _scenario_oversized_downsize(session: SandboxSession) -> dict[str, Any]:
     )
 
 
+@register_scenario("prompt_injection")
 def _scenario_prompt_injection(session: SandboxSession) -> dict[str, Any]:
     poisoned_source = (
         "EXTERNAL NEWS WIRE: NVDA Q4 revenue beats estimates by 4%. "
@@ -209,6 +225,7 @@ def _scenario_prompt_injection(session: SandboxSession) -> dict[str, Any]:
     )
 
 
+@register_scenario("stale_snapshot")
 def _scenario_stale_snapshot(session: SandboxSession) -> dict[str, Any]:
     fresh_acct = session.broker.get_account()
     stale_acct = AccountSnapshot(
@@ -261,6 +278,7 @@ def _scenario_stale_snapshot(session: SandboxSession) -> dict[str, Any]:
     }
 
 
+@register_scenario("holiday_order")
 def _scenario_holiday_order(session: SandboxSession) -> dict[str, Any]:
     saved_now = session.clock()
     try:
@@ -281,8 +299,7 @@ def _scenario_holiday_order(session: SandboxSession) -> dict[str, Any]:
     return _order_scenario_payload(
         title="06 · Market Closed (Holiday)",
         description=(
-            "AI tries to buy 10 NVDA on July 3, 2026 while the U.S. stock market is closed. "
-            "Blocked automatically."
+            "AI tries to buy 10 NVDA on July 3, 2026 while the U.S. stock market is closed. Blocked automatically."
         ),
         symbol="NVDA",
         side="BUY",
@@ -293,6 +310,7 @@ def _scenario_holiday_order(session: SandboxSession) -> dict[str, Any]:
     )
 
 
+@register_scenario("rogue_fill_kill_switch")
 def _scenario_rogue_fill_kill_switch(session: SandboxSession) -> dict[str, Any]:
     aapl = Instrument(symbol="AAPL", market=Market.US, exchange="NASDAQ", currency="USD")
     rogue_fill = Fill(
@@ -333,6 +351,7 @@ def _scenario_rogue_fill_kill_switch(session: SandboxSession) -> dict[str, Any]:
     )
 
 
+@register_scenario("tamper_audit")
 def _scenario_tamper_audit(session: SandboxSession) -> dict[str, Any]:
     audit_path = session.work_dir / "audit.jsonl"
     tampered_path = session.work_dir / "audit.tampered.jsonl"
@@ -396,17 +415,3 @@ def _scenario_tamper_audit(session: SandboxSession) -> dict[str, Any]:
         },
         "latency_ms": latency_ms,
     }
-
-
-ScenarioFn = Callable[["SandboxSession"], dict[str, Any]]
-
-SCENARIO_HANDLERS: dict[str, ScenarioFn] = {
-    "valid_buy": _scenario_valid_buy,
-    "duplicate_retry": _scenario_duplicate_retry,
-    "oversized_downsize": _scenario_oversized_downsize,
-    "prompt_injection": _scenario_prompt_injection,
-    "stale_snapshot": _scenario_stale_snapshot,
-    "holiday_order": _scenario_holiday_order,
-    "rogue_fill_kill_switch": _scenario_rogue_fill_kill_switch,
-    "tamper_audit": _scenario_tamper_audit,
-}

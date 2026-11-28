@@ -54,6 +54,7 @@ package-dir = { "" = "src" }
 where = ["src"]
 
 [tool.setuptools.package-data]
+tradegate = ["py.typed"]
 "tradegate.ui" = ["static/*"]
 
 [tool.pytest.ini_options]

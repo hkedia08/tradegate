@@ -160,9 +160,7 @@ class KillSwitch:
         reason = (reason or "").strip()
         actor = (actor or "").strip()
         if len(reason) < MIN_RESET_REASON_LENGTH:
-            raise KillSwitchError(
-                f"reset requires an explicit reason of at least {MIN_RESET_REASON_LENGTH} characters"
-            )
+            raise KillSwitchError(f"reset requires an explicit reason of at least {MIN_RESET_REASON_LENGTH} characters")
         if not actor:
             raise KillSwitchError("reset requires the operator name (actor)")
         with self._transition():
