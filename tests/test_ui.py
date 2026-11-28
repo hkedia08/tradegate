@@ -75,6 +75,8 @@ def test_ui_index_and_initial_state(ui_server: tuple[str, Path]) -> None:
     assert status == 200
     assert "TRADEGATE" in html
     assert "EXECUTION FIREWALL" in html
+    assert 'property="og:title"' in html
+    assert 'rel="icon"' in html
     assert "/assets/styles.css" in html
     assert "/assets/app.js" in html
     assert "cdn." not in html.lower()
@@ -487,6 +489,25 @@ def test_ui_edge_cases_oversized_body_out_of_order_and_policy_bounds(ui_server: 
     )
     assert status == 400
     assert "max total invested" in err_ord["error"].lower()
+
+
+def test_ui_frame_ancestors_env_for_embedded_hosting(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TRADEGATE_FRAME_ANCESTORS", "https://huggingface.co")
+    server = create_ui_server(host="127.0.0.1", port=0, multi_session=True, max_sessions=2)
+    port = server.server_address[1]
+    base_url = f"http://127.0.0.1:{port}"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        status, _, hdrs = _http_request_full(base_url, "GET", "/healthz")
+        assert status == 200
+        assert "x-frame-options" not in hdrs
+        assert "frame-ancestors 'self' https://huggingface.co" in hdrs.get("content-security-policy", "")
+    finally:
+        server.shutdown()
+        server.server_close()
+        server.close_resources()
+        thread.join(timeout=5)
 
 
 def test_cli_ui_argument_parsing() -> None:

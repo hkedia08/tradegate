@@ -20,4 +20,4 @@ EXPOSE 8790
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
     CMD python -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"PORT\", \"8790\")}/healthz', timeout=3)"
 
-CMD ["sh", "-c", "tradegate ui --host 0.0.0.0 --port ${PORT:-8790} --no-browser --multi-session"]
+CMD ["sh", "-c", "tradegate ui --host 0.0.0.0 --port ${PORT:-8790} --no-browser --multi-session --max-sessions ${TRADEGATE_MAX_SESSIONS:-256}"]

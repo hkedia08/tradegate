@@ -33,11 +33,27 @@ from .sandbox import (
 
 MAX_BODY_BYTES = 64 * 1024
 
-_CSP_POLICY = (
+_CSP_BASE = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-    "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
-    "base-uri 'self'; form-action 'self'"
+    "img-src 'self' data:; connect-src 'self'; base-uri 'self'; form-action 'self'"
 )
+
+
+def _build_frame_headers() -> tuple[str, str | None]:
+    """Return ``(csp_header, x_frame_options_or_none)``.
+
+    Defaults to strict ``frame-ancestors 'none'`` + ``X-Frame-Options: DENY``.
+    Set ``TRADEGATE_FRAME_ANCESTORS`` (space-separated origins, e.g. ``https://huggingface.co``)
+    when embedding inside platforms like Hugging Face Spaces.
+    """
+    raw = os.environ.get("TRADEGATE_FRAME_ANCESTORS", "").strip()
+    if not raw:
+        return f"{_CSP_BASE}; frame-ancestors 'none'", "DENY"
+    origins = " ".join(tok for tok in raw.split() if tok.startswith(("https://", "http://")))
+    if not origins:
+        return f"{_CSP_BASE}; frame-ancestors 'none'", "DENY"
+    return f"{_CSP_BASE}; frame-ancestors 'self' {origins}", None
+
 
 _STATIC_ASSETS: dict[str, tuple[str, str]] = {
     "/assets/styles.css": ("styles.css", "text/css; charset=utf-8"),
@@ -78,6 +94,7 @@ class TradeGateUIServer(ThreadingHTTPServer):
 
     def __init__(self, server_address: tuple[str, int], *, provider: SessionProvider) -> None:
         self.provider = provider
+        self.csp_policy, self.x_frame_options = _build_frame_headers()
         self.index_html = _load_static_bytes("index.html")
         self.static_assets: dict[str, tuple[str, bytes]] = {
             route: (ctype, _load_static_bytes(fname)) for route, (fname, ctype) in _STATIC_ASSETS.items()
@@ -132,9 +149,10 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Frame-Options", "DENY")
+        if self.server.x_frame_options:
+            self.send_header("X-Frame-Options", self.server.x_frame_options)
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Content-Security-Policy", _CSP_POLICY)
+        self.send_header("Content-Security-Policy", self.server.csp_policy)
         if set_cookie:
             self.send_header("Set-Cookie", set_cookie)
         if extra_headers:
