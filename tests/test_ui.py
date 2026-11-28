@@ -75,8 +75,24 @@ def test_ui_index_and_initial_state(ui_server: tuple[str, Path]) -> None:
     assert status == 200
     assert "TRADEGATE" in html
     assert "EXECUTION FIREWALL" in html
+    assert "/assets/styles.css" in html
+    assert "/assets/app.js" in html
     assert "cdn." not in html.lower()
     assert "fonts.googleapis.com" not in html.lower()
+
+    status, css, css_hdrs = _http_request_full(base_url, "GET", "/assets/styles.css")
+    assert status == 200
+    assert "text/css" in css_hdrs.get("content-type", "")
+    assert "--bg-canvas" in css
+
+    status, js, js_hdrs = _http_request_full(base_url, "GET", "/assets/app.js")
+    assert status == 200
+    assert "javascript" in js_hdrs.get("content-type", "")
+    assert "SCENARIO_ORDER" in js
+
+    status, bad_asset, _ = _http_request_full(base_url, "GET", "/assets/../server.py")
+    assert status == 404
+    assert "error" in bad_asset
 
     status, state = _http_request(base_url, "GET", "/api/state")
     assert status == 200

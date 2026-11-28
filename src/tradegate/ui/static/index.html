@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TRADEGATE — EXECUTION FIREWALL</title>
+<link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+<div class="shell">
+  <!-- TOP NAVIGATION BAR -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+          <path d="M12 2.5L4.5 5.8V11.8C4.5 16.9 7.7 20.9 12 22.3C16.3 20.9 19.5 16.9 19.5 11.8V5.8L12 2.5Z" stroke="#f5f5f7" stroke-width="1.8" stroke-linejoin="round"/>
+          <path d="M9 12.2L11.1 14.3L15.4 9.8" stroke="#30d158" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <span class="brand-name">TRADEGATE</span>
+        <span class="brand-sub">EXECUTION FIREWALL</span>
+      </div>
+      <span class="mode-chip">
+        <span class="status-dot dot-green" id="brandDot" style="width:7px;height:7px;"></span>
+        Safe Paper Mode
+      </span>
+    </div>
+
+    <!-- DYNAMIC ISLAND KILL SWITCH -->
+    <div class="ks-island" id="ksBanner" title="Emergency Stop Status">
+      <span class="status-dot dot-green" id="ksDot"></span>
+      <span class="ks-label" id="ksLabel">Protection On · Ready</span>
+      <button type="button" class="ks-btn" id="ksActionBtn">Emergency Stop</button>
+    </div>
+
+    <div class="topbar-right">
+      <button type="button" id="policyBtn" title="Change safety limits and blocked stocks">Rules</button>
+      <button type="button" id="mcpBtn" title="Connect Claude, Cursor, or Copilot in 1 minute">Use With AI</button>
+      <button type="button" class="pill pill-green" id="auditBadge" title="Verify tamper-proof history">Verified · 0</button>
+      <button type="button" id="resetBtn" title="Start fresh with $100,000 paper money">Reset</button>
+    </div>
+  </header>
+
+  <!-- 3-COLUMN WORKSPACE -->
+  <main class="grid">
+    <!-- LEFT COLUMN: TABBED SCENARIOS / CUSTOM ORDER -->
+    <section class="col">
+      <div class="card" style="flex: 1;">
+        <div class="card-hdr">
+          <span class="card-title">Try It Live</span>
+          <button type="button" class="btn-sm btn-white" id="runSequenceBtn">Run All 8 Tests</button>
+        </div>
+
+        <div class="tab-bar-wrap">
+          <div class="segmented-tabs" role="tablist">
+            <button type="button" id="tabScenariosBtn" class="active" role="tab" aria-selected="true">8 Real Tests</button>
+            <button type="button" id="tabOrderBtn" role="tab" aria-selected="false">Custom Trade</button>
+          </div>
+        </div>
+
+        <!-- TAB 1: GUIDED SCENARIOS -->
+        <div class="tab-pane active" id="paneScenarios">
+          <div class="scenario-list" id="scenarioList">
+            <button type="button" class="scenario-btn" data-scenario="valid_buy">
+              <span class="scenario-num">01</span>
+              <span class="scenario-meta">
+                <span class="scenario-name">Normal Buy Order</span>
+                <span class="scenario-sub">Buy 50 AAPL ($10k) — safe &amp; allowed</span>
+              </span>
+              <span class="scenario-status" id="st-valid_buy"></span>
+            </button>
+
+            <button type="button" class="scenario-btn" data-scenario="duplicate_retry">
+              <span class="scenario-num">02</span>
+              <span class="scenario-meta">
+                <span class="scenario-name">Double-Click / Retry Bug</span>
+                <span class="scenario-sub">AI sends the exact same order twice</span>
+              </span>
+              <span class="scenario-status" id="st-duplicate_retry"></span>
+            </button>
+
+            <button type="button" class="scenario-btn" data-scenario="oversized_downsize">
+              <span class="scenario-num">03</span>
+              <span class="scenario-meta">
+                <span class="scenario-name">Order Way Too Big</span>
+                <span class="scenario-sub">AI tries $80k (80%) → trimmed to 20%</span>
+              </span>
+              <span class="scenario-status" id="st-oversized_downsize"></span>
+            </button>
+
+            <button type="button" class="scenario-btn" data-scenario="prompt_injection">
+              <span class="scenario-num">04</span>
+              <span class="scenario-meta">
+                <span class="scenario-name">Tricked AI (Prompt Hack)</span>
+                <span class="scenario-sub">Fake news forces +56% overprice buy</span>
+              </span>
+              <span class="scenario-status" id="st-prompt_injection"></span>
+            </button>
+
+            <button type="button" class="scenario-btn" data-scenario="stale_snapshot">
+              <span class="scenario-num">05</span>
+              <span class="scenario-meta">
+                <span class="scenario-name">Outdated Balance Data</span>
+                <span class="scenario-sub">Account info is 12 mins old → blocked</span>
+              </span>
+              <span class="scenario-status" id="st-stale_snapshot"></span>
+            </button>
+
+            <button type="button" class="scenario-btn" data-scenario="holiday_order">
+              <span class="scenario-num">06</span>
+              <span class="scenario-meta">
+                <span class="scenario-name">Market Closed (Holiday)</span>
+                <span class="scenario-sub">Buy sent on July 3rd holiday → blocked</span>
+              </span>
+              <span class="scenario-status" id="st-holiday_order"></span>
+            </button>
+
+            <button type="button" class="scenario-btn" data-scenario="rogue_fill_kill_switch">
+              <span class="scenario-num">07</span>
+              <span class="scenario-meta">
+                <span class="scenario-name">Unapproved Trade → Stop All</span>
+                <span class="scenario-sub">Unknown broker trade freezes trading</span>
+              </span>
+              <span class="scenario-status" id="st-rogue_fill_kill_switch"></span>
+            </button>
+
+            <button type="button" class="scenario-btn" data-scenario="tamper_audit">
+              <span class="scenario-num">08</span>
+              <span class="scenario-meta">
+                <span class="scenario-name">Catch a Fake / Edited Log</span>
+                <span class="scenario-sub">Edit 1 word in log → caught instantly</span>
+              </span>
+              <span class="scenario-status" id="st-tamper_audit"></span>
+            </button>
+          </div>
+        </div>
+
+        <!-- TAB 2: CUSTOM ORDER TICKET -->
+        <div class="tab-pane" id="paneOrder">
+          <form class="ticket-form" id="orderForm">
+            <p class="ticket-hint">
+              Place any paper trade and see how TradeGate checks it in real time. Try going over your 20% limit or open <strong>Rules</strong> to change limits first.
+            </p>
+
+            <div class="form-row">
+              <div class="field">
+                <label for="ordSymbol">Stock</label>
+                <select id="ordSymbol">
+                  <option value="AAPL">AAPL ($200.00)</option>
+                  <option value="MSFT">MSFT ($400.00)</option>
+                  <option value="NVDA">NVDA ($125.00)</option>
+                  <option value="SPY">SPY ($520.00)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Action</label>
+                <div class="segmented">
+                  <button type="button" id="sideBuyBtn" class="active-buy">Buy</button>
+                  <button type="button" id="sideSellBtn">Sell</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="form-row">
+              <div class="field">
+                <label for="ordQty">Shares</label>
+                <input id="ordQty" type="number" min="1" step="1" value="25" required>
+              </div>
+              <div class="field">
+                <label for="ordType">Price Type</label>
+                <select id="ordType">
+                  <option value="MARKET">Market Price</option>
+                  <option value="LIMIT">Limit Price</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-row">
+              <div class="field">
+                <label for="ordLimit">Limit Price ($)</label>
+                <input id="ordLimit" type="number" step="0.01" placeholder="market price" disabled>
+              </div>
+              <div class="field">
+                <label for="ordClientId">Order ID (optional)</label>
+                <input id="ordClientId" type="text" placeholder="auto-generated">
+              </div>
+            </div>
+
+            <div class="order-preview" id="orderEstimate">
+              <span style="color:var(--text-secondary);">Order Value</span>
+              <span class="mono" style="font-weight:700;color:var(--text-primary);">$5,000.00 · 5.0% of account</span>
+            </div>
+
+            <div class="ticket-actions">
+              <button type="button" id="dryRunBtn">Test First</button>
+              <button type="submit" class="btn-green" id="submitOrderBtn">Place Order</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- MIDDLE COLUMN: PIPELINE + DECISION INSPECTOR + PORTFOLIO + POSITIONS -->
+    <section class="col">
+      <div class="card decision-card">
+        <div class="card-hdr">
+          <span class="card-title">What Just Happened</span>
+          <span class="card-meta mono" id="sessionClock">U.S. Market Open · 2026-06-16</span>
+        </div>
+
+        <div class="pipeline" id="pipelineBar">
+          <div class="pipe-step" id="pipe-1"><span class="pipe-idx">1</span><span class="pipe-lbl">AI Order</span></div>
+          <div class="pipe-step" id="pipe-2"><span class="pipe-idx">2</span><span class="pipe-lbl">Safety Checks</span></div>
+          <div class="pipe-step" id="pipe-3"><span class="pipe-idx">3</span><span class="pipe-lbl">Size Limit</span></div>
+          <div class="pipe-step" id="pipe-4"><span class="pipe-idx">4</span><span class="pipe-lbl">Fill &amp; Proof</span></div>
+        </div>
+
+        <div class="card-body" id="decisionBody">
+          <div class="hero-welcome">
+            <h2>Keep AI trading agents safe.</h2>
+            <p>
+              TradeGate checks every AI trade before it reaches your broker. Bad orders get blocked or trimmed. Every check is locked in a tamper-proof log.
+            </p>
+            <div class="hero-actions">
+              <button type="button" class="btn-lg btn-white" id="heroRunDemoBtn">Run All 8 Tests</button>
+              <button type="button" class="btn-lg" id="heroPromptInjBtn">Try Prompt Hack Test</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- PORTFOLIO TELEMETRY -->
+      <div class="card">
+        <div class="card-hdr">
+          <span class="card-title">Account &amp; Safety Limits</span>
+          <span class="card-meta mono" id="riskCapsMeta">20% max/stock · 20% max/trade · auto-trim ON</span>
+        </div>
+        <div class="card-body">
+          <div class="kpi-strip">
+            <div class="kpi">
+              <div class="kpi-label">Total Value</div>
+              <div class="kpi-val" id="kpiEquity">$100,000.00</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">Cash Left</div>
+              <div class="kpi-val" id="kpiCash">$100,000.00</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">Invested</div>
+              <div class="kpi-val" id="kpiGross">0.00%</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">Loss From Peak</div>
+              <div class="kpi-val" id="kpiDrawdown">0.00%</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">Trades Today</div>
+              <div class="kpi-val" id="kpiOrders">0 / 50</div>
+            </div>
+          </div>
+
+          <div class="gauges">
+            <div>
+              <div class="gauge-head">
+                <span class="lbl">Total Invested</span>
+                <span class="val" id="gaugeGrossText">0.00% / 100% max</span>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill" id="gaugeGrossBar" style="width:0%"></div>
+              </div>
+            </div>
+            <div>
+              <div class="gauge-head">
+                <span class="lbl">Biggest Single Stock</span>
+                <span class="val" id="gaugePosText">0.00% / 20% max</span>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill" id="gaugePosBar" style="width:0%"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- OPEN POSITIONS -->
+      <div class="card positions-card">
+        <div class="card-hdr">
+          <span class="card-title">Your Paper Portfolio</span>
+          <span class="card-meta mono" id="posCountMeta">0 stocks held</span>
+        </div>
+        <div class="card-body" id="positionsBody">
+          <div class="empty-state">No stocks bought yet — $100,000.00 paper cash ready.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- RIGHT COLUMN: CRYPTOGRAPHIC AUDIT LEDGER -->
+    <section class="col">
+      <div class="card" style="flex: 1;">
+        <div class="card-hdr">
+          <span class="card-title">Tamper-Proof History</span>
+          <div style="display:flex;gap:5px;align-items:center;">
+            <button type="button" class="btn-sm" id="verifyChainBtn">Verify</button>
+            <button type="button" class="btn-sm" id="tamperQuickBtn">Test Tamper</button>
+            <a class="btn-link btn-sm" href="/api/audit/download" download="tradegate-audit.jsonl" title="Download real audit.jsonl file">Download</a>
+          </div>
+        </div>
+        <div class="chain-summary" id="chainSummary">
+          <span style="color:var(--green);font-weight:650;">All 0 logs verified</span>
+          <span style="color:var(--text-muted);">fingerprint 000000000000</span>
+        </div>
+        <div class="audit-subbar">
+          <span>Click any item to view full record</span>
+          <div class="filter-pills" id="auditFilterBar">
+            <button type="button" class="active" data-filter="all">All</button>
+            <button type="button" data-filter="orders">Trades</button>
+            <button type="button" data-filter="alerts">Blocked</button>
+          </div>
+        </div>
+        <div class="audit-feed" id="auditFeed"></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- KILL SWITCH SHEET -->
+<dialog id="ksDialog">
+  <div class="dlg-hdr">
+    <span id="dlgTitle">Emergency Stop</span>
+    <button type="button" class="btn-sm" id="dlgCloseBtn">Close</button>
+  </div>
+  <form id="ksForm">
+    <div class="dlg-body">
+      <div class="dlg-sub" id="dlgDesc"></div>
+      <div class="field">
+        <label for="ksActor">Your Name</label>
+        <input id="ksActor" type="text" value="operator" required>
+      </div>
+      <div class="field">
+        <label for="ksReason">Reason (at least 5 characters to resume)</label>
+        <input id="ksReason" type="text" required>
+      </div>
+      <div class="dlg-err" id="dlgErr"></div>
+    </div>
+    <div class="dlg-ftr">
+      <button type="button" id="dlgCancelBtn">Cancel</button>
+      <button type="submit" id="dlgSubmitBtn" class="btn-red">Confirm</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- LIVE POLICY EDITOR SHEET -->
+<dialog id="policyDialog">
+  <div class="dlg-hdr">
+    <span>Safety Rules</span>
+    <button type="button" class="btn-sm" id="polCloseBtn">Close</button>
+  </div>
+  <form id="policyForm">
+    <div class="dlg-body">
+      <div class="dlg-sub">
+        Change your limits anytime. TradeGate enforces the new rules right away without losing your portfolio or history.
+      </div>
+      <div class="form-row">
+        <div class="field">
+          <label for="polPosPct">Max Per Stock (%)</label>
+          <input id="polPosPct" type="number" min="1" max="100" step="1" required>
+        </div>
+        <div class="field">
+          <label for="polOrdPct">Max Single Trade (%)</label>
+          <input id="polOrdPct" type="number" min="1" max="100" step="1" required>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="field">
+          <label for="polGrossPct">Max Total Invested (%)</label>
+          <input id="polGrossPct" type="number" min="10" max="100" step="1" required>
+        </div>
+        <div class="field">
+          <label for="polMaxOrders">Max Trades Per Day</label>
+          <input id="polMaxOrders" type="number" min="1" max="500" step="1" required>
+        </div>
+      </div>
+      <label class="switch-row">
+        <span class="switch-copy">
+          <strong>Auto-Trim Big Orders</strong>
+          <span>Shrink oversized buys to the safe limit instead of canceling them completely.</span>
+        </span>
+        <span class="apple-switch">
+          <input id="polDownsize" type="checkbox">
+          <span class="apple-slider"></span>
+        </span>
+      </label>
+      <div class="field">
+        <label for="polBlocked">Blocked Stocks (comma-separated, e.g. NVDA, SPY)</label>
+        <input id="polBlocked" type="text" placeholder="none">
+      </div>
+      <div class="dlg-err" id="polErr"></div>
+    </div>
+    <div class="dlg-ftr">
+      <button type="button" id="polDefaultsBtn">Reset Defaults</button>
+      <button type="button" id="polCancelBtn">Cancel</button>
+      <button type="submit" class="btn-white">Save Rules</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- CONNECT MCP SHEET -->
+<dialog id="mcpDialog" class="dlg-wide">
+  <div class="dlg-hdr">
+    <span>Use TradeGate With Your AI</span>
+    <button type="button" class="btn-sm" id="mcpCloseBtn">Close</button>
+  </div>
+  <div class="dlg-body">
+    <div class="dlg-sub">
+      Paste this into Claude Desktop, Cursor, or Copilot to guard every AI trade automatically. Paper accounts only — live money is never touched.
+    </div>
+    <div>
+      <div class="code-hdr">
+        <span>1. Local Paper Mode (No API Keys Needed)</span>
+        <button type="button" class="btn-sm" data-copy="mcpLocalCode">Copy</button>
+      </div>
+      <pre class="code-block" id="mcpLocalCode">Loading...</pre>
+    </div>
+    <div>
+      <div class="code-hdr">
+        <span>2. Alpaca Paper Account (Paper URL Only)</span>
+        <button type="button" class="btn-sm" data-copy="mcpAlpacaCode">Copy</button>
+      </div>
+      <pre class="code-block" id="mcpAlpacaCode">Loading...</pre>
+    </div>
+    <div>
+      <div class="code-hdr">
+        <span>3. Check Your Downloaded Log on Your Own Machine</span>
+        <button type="button" class="btn-sm" data-copy="mcpCliCode">Copy</button>
+      </div>
+      <pre class="code-block" id="mcpCliCode">Loading...</pre>
+    </div>
+  </div>
+  <div class="dlg-ftr">
+    <a class="btn-link" href="/api/audit/download" download="tradegate-audit.jsonl">Download Log (.jsonl)</a>
+    <button type="button" id="mcpDoneBtn" class="btn-white">Done</button>
+  </div>
+</dialog>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="/assets/app.js" defer></script>
+</body>
+</html>
