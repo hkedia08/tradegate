@@ -6,6 +6,8 @@ TradeGate sits between an AI agent (or strategy loop) and a paper/sandbox broker
 
 > **Scope and limitations:** TradeGate is **paper and sandbox only**. Both included broker adapters (`LocalPaperBroker` and `AlpacaPaperBroker`) refuse `LIVE` mode and live broker endpoints fail-closed. TradeGate enforces execution safety and auditability; it contains no trading strategies, alpha models, or return claims.
 
+For a full walkthrough of the codebase, data flows, Mermaid diagrams, invariants, and extension guide, see **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
+
 ## Architecture
 
 ```

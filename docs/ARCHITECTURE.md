@@ -1,0 +1,307 @@
+# TradeGate — Product & Architecture Design Document
+
+> **Purpose of this document:** A clean, permanent engineering reference for how TradeGate works, why every component is structured the way it is, what invariants must never be broken, and how to extend it later without losing safety guarantees.
+
+---
+
+## 1. What TradeGate Is (and Why It Exists)
+
+AI trading agents are built on probabilistic models, while financial order execution has to be deterministic. Prompt-level instructions ("never spend more than 20%", "don't buy twice") fail under hallucination, context drift, network retry loops, or indirect prompt injection from external market text.
+
+**TradeGate** sits *outside* the model as a deterministic pre-trade execution firewall. Every order intent—whether it comes from an MCP tool call (Claude, Cursor, Copilot), a Python loop, or the interactive Web UI—must pass through one fail-closed risk engine before reaching a broker adapter.
+
+### Hard Boundaries & Non-Goals
+- **Paper & Sandbox Only:** Both included broker adapters (`LocalPaperBroker` and `AlpacaPaperBroker`) refuse `TradingMode.LIVE` and non-paper URLs unconditionally. TradeGate does not route live capital.
+- **Execution Safety, Not Alpha:** There are no trading strategies, signals, or return models inside TradeGate.
+- **Single-Host Durability:** Single-writer exclusion uses OS advisory/byte-range locks on local disk; distributed multi-host consensus is intentionally out of scope for V1.
+
+---
+
+## 2. High-Level Architecture
+
+```mermaid
+flowchart LR
+    subgraph Clients["1. Entry Surfaces"]
+        MCP["AI Agent / MCP Client<br/>(Claude, Cursor, Copilot)<br/>mcp_server.py"]
+        WEB["Web Browser<br/>ui/static/{index.html,styles.css,app.js}"]
+        CLI["CLI & Local Demo<br/>cli.py / demo.py"]
+    end
+
+    subgraph Control["2. HTTP / Coordination Layer"]
+        UISRV["TradeGateUIServer<br/>ui/server.py<br/>(CSP, 64KB cap, HEAD/GET/POST)"]
+        PROV["SessionProvider Strategy<br/>SingleSessionProvider | SessionManager"]
+        SESS["SandboxSession + Scenarios<br/>ui/sandbox.py · ui/scenarios.py · ui/policy.py"]
+        GW["TradeGateway<br/>gateway.py<br/>(RLock + Idempotent Flow)"]
+    end
+
+    subgraph Core["3. Deterministic Risk Core"]
+        ENG["DefaultRiskEngine<br/>risk/engine.py"]
+        GATES["17 Gate Rules +<br/>8 Monotone Sizing Rules<br/>risk/rules.py"]
+        KS["Latching KillSwitch<br/>risk/kill_switch.py"]
+        AUD["SHA-256 RiskAuditLog<br/>risk/audit.py"]
+    end
+
+    subgraph Storage["4. Durable Local State"]
+        LOCK[("risk_state.json.engine.lock<br/>OS ProcessLock")]
+        STATE[("risk_state.json<br/>atomic temp+fsync+replace")]
+        KFILE[("kill_switch.json + KILL")]
+        ALOG[("audit.jsonl<br/>append+fsync SHA-256 chain")]
+    end
+
+    subgraph Brokers["5. Paper-Only Broker Adapters"]
+        LOCAL["LocalPaperBroker<br/>brokers/local_paper.py<br/>(SQLite)"]
+        ALPACA["AlpacaPaperBroker<br/>brokers/alpaca_paper.py<br/>(HTTPS paper allowlist)"]
+    end
+
+    MCP --> GW
+    CLI --> GW
+    WEB --> UISRV --> PROV --> SESS --> GW
+
+    GW --> ENG
+    GW --> LOCAL
+    GW --> ALPACA
+
+    ENG --> GATES
+    ENG --> KS
+    ENG --> AUD
+
+    ENG --> LOCK
+    ENG --> STATE
+    KS --> KFILE
+    AUD --> ALOG
+```
+
+---
+
+## 3. Codebase Map
+
+Every package has one clear responsibility and strict downward dependencies (`ui` / `mcp_server` / `cli` → `gateway` → `risk` + `brokers` → `core`):
+
+```text
+src/tradegate/
+├── core/                    # Zero business logic: immutable models & interfaces
+│   ├── models.py            # Frozen dataclasses: Order, Fill, Position, AccountSnapshot, RiskDecision
+│   ├── protocols.py         # RiskEngine & BrokerAdapter structural protocols (DIP)
+│   ├── quantity.py          # Exact int/Decimal share quantities & step validation
+│   ├── clock.py             # Injectable UTC clock
+│   └── fsutil.py            # Atomic writes & fsync helpers
+│
+├── risk/                    # Fail-closed deterministic firewall core
+│   ├── config.py            # Frozen Pydantic v2 RiskConfig (extra="forbid") + TOML/JSON/YAML loader
+│   ├── rules.py             # 17 pure gate rules + 8 pure monotone sizing rules
+│   ├── portfolio.py         # Drawdown tiers, daily loss breach, vol targeting, gross caps
+│   ├── market_hours.py      # Timezone-aware NYSE/NSE session hours, holidays & fee estimation
+│   ├── state.py             # AccountState, OrderRecord, durable RiskStateStore
+│   ├── kill_switch.py       # Persistent latching KillSwitch (JSON state + flag file)
+│   ├── audit.py             # Append-only SHA-256 hash-chained audit.jsonl + chain verifier
+│   ├── _io.py               # Cross-platform OS ProcessLock (msvcrt / fcntl) + canonical JSON
+│   └── engine.py            # DefaultRiskEngine: transactions, binary-search downsize, reconciliation
+│
+├── brokers/                 # Paper/sandbox execution adapters (refuse LIVE unconditionally)
+│   ├── errors.py            # BrokerError, OrderRejectedError, LiveEndpointRefusedError, ...
+│   ├── local_paper.py       # Zero-credential deterministic SQLite paper broker
+│   └── alpaca_paper.py      # Strict HTTPS allowlist (`https://paper-api.alpaca.markets` only)
+│
+├── gateway.py               # TradeGateway: coordinates RiskEngine + BrokerAdapter under RLock
+├── mcp_server.py            # 6-tool stdio MCP server (MCPServer / FastMCP)
+├── demo.py                  # Reproducible 8-scenario local CLI benchmark with real latency stats
+├── cli.py                   # `tradegate` CLI (`verify-audit`, `demo`, `mcp`, `ui`)
+├── py.typed                 # PEP 561 typed package marker
+│
+└── ui/                      # Zero-external-dependency interactive Web UI (`tradegate ui`)
+    ├── policy.py            # Frozen Pydantic HTTP schemas: PolicySettings, OrderRequest, KillSwitchRequest
+    ├── scenarios.py         # @register_scenario registry for all 8 live attack/failure triggers
+    ├── sandbox.py           # SandboxSession + SessionProvider strategy (SingleSessionProvider, SessionManager)
+    ├── server.py            # ThreadingHTTPServer, declarative routes, CSP, HEAD /healthz, SIGTERM cleanup
+    └── static/              # Vanilla frontend assets (zero CDN/build step)
+        ├── index.html       # Semantic markup (Apple-inspired plain-English desk)
+        ├── styles.css       # Dark glass bento layout, WCAG AA+ contrast, 1280x720 fit
+        └── app.js           # Client state, 4-step pipeline visualizer, sheets & audit filters
+```
+
+---
+
+## 4. Order Execution & Reconciliation Flow
+
+Every guarded order follows a strict two-phase sequence so a crash or ambiguous broker error never loses track of reserved cash or allows double fills:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Agent as AI Agent / UI
+    participant GW as TradeGateway
+    participant Eng as DefaultRiskEngine
+    participant Disk as risk_state.json + audit.jsonl
+    participant Broker as Paper Broker
+
+    Agent->>GW: submit_guarded_order(client_order_id, symbol, side, qty)
+    GW->>Broker: get_account() + get_prices()
+    GW->>Eng: check(order, account, prices)
+
+    Eng->>Eng: Verify health, OS lock, KillSwitch
+    Eng->>Eng: Run 17 Gate Rules (fail-closed)
+    alt Any Gate Fails
+        Eng->>Disk: Append SHA-256 decision(approved=false) + fsync
+        Eng-->>GW: RiskDecision(approved=False, reasons)
+        GW-->>Agent: BLOCKED ($0 executed)
+    else All Gates Pass
+        Eng->>Eng: Run 8 Monotone Sizing Rules
+        opt Oversized & allow_downsize=True
+            Eng->>Eng: Binary-search max legal share count
+        end
+        Eng->>Disk: Commit reservation + SHA-256 decision(approved=true) + fsync
+        Eng-->>GW: RiskDecision(approved=True, adjusted_qty)
+        GW->>Broker: submit(exec_order)
+        alt Broker Fills
+            Broker-->>GW: BrokerOrderResult(FILLED, fill)
+            GW->>Eng: on_fill(fill)
+            Eng->>Disk: Reconcile qty/side/symbol + append fill to audit.jsonl
+            GW-->>Agent: APPROVED_AND_FILLED / DOWNSIZED_AND_FILLED
+        else Broker Rejects
+            Broker-->>GW: OrderRejectedError
+            GW->>Eng: on_order_closed(REJECTED)
+            GW-->>Agent: REJECTED (reservation released)
+        else Ambiguous Network Exception
+            GW->>Eng: revoke_sell_credit + audit(broker_submission_ambiguous)
+            Note over GW,Eng: Reservation stays OPEN until reconciled
+            GW-->>Agent: UNKNOWN (safe fail-closed)
+        end
+    end
+```
+
+---
+
+## 5. Inside the Risk Engine (`risk/`)
+
+### 5.1 Gate Rules vs. Monotone Sizing Rules (`risk/rules.py`)
+
+Rules are intentionally split into two mathematical classes:
+
+1. **17 Gate Rules (`GATE_RULES`)** — independent of share quantity. If any fails, no quantity is safe and the order is immediately rejected:
+   - `rule_mode` (paper/sandbox allowlist & account/order mode match)
+   - `rule_order_sanity` (non-empty IDs, positive lot/step quantity, limit tick size, market configured)
+   - `rule_restricted` (blocked & allowed symbol lists; reducing sells permitted by default)
+   - `rule_market_hours` (exchange timezone, session open/close, holiday calendar coverage)
+   - `rule_order_age` (order freshness & account snapshot freshness, default `300s`)
+   - `rule_duplicate` (durable `client_order_id` uniqueness + parameter fingerprint window)
+   - `rule_price` (positive ref price, FX rate, limit price collar e.g. `±5%`)
+   - `rule_account` (positive equity, no negative cash / margin)
+   - `rule_order_count` (daily order cap per market)
+   - `rule_strategy_known` (known strategy check when allocations are configured)
+   - `rule_portfolio_blocks` (daily loss breach buy-block)
+   - `rule_max_positions` (maximum distinct holdings cap)
+   - `rule_reconciliation` (blocks new orders if open orders go stale beyond `stale_order_hours`)
+   - `rule_valuation` (blocks buys if any held position lacks a valid price)
+   - `rule_attribution` (blocks buys if strategy holdings are unattributed when allocations are active)
+   - `rule_start_of_day` (requires pinned start-of-day equity unless inference is explicitly allowed)
+   - `rule_durable` (requires durable state, audit, and kill-switch paths in paper/sandbox/live modes)
+
+2. **8 Monotone Sizing Rules (`SIZING_RULES`)** — strictly monotone in `qty` (if `qty` fails, every `qty' > qty` also fails):
+   - `size_order_notional` (max single-order % of equity & per-market notional cap)
+   - `size_turnover` (daily turnover cap)
+   - `size_no_short` (long-only; sells cannot exceed held minus pending sells)
+   - `size_position_weight` (per-instrument max portfolio weight, e.g. `20%`)
+   - `size_gross_exposure` (drawdown-tiered & vol-targeted gross exposure cap)
+   - `size_cash` (available cash minus reserved buys, fees, and cash buffer)
+   - `size_strategy_allocation` (per-strategy capital cap)
+   - `size_sector` (per-sector and unclassified weight caps)
+
+Because all 8 sizing rules are provably monotone, when `allow_downsize=True` and an order exceeds a sizing cap (e.g., an agent asks for `200 MSFT` = 80% equity under a 20% cap), `DefaultRiskEngine` runs an exact **binary search** over tradeable increments (`lot_size` or `qty_step`) to find the largest quantity (`49 MSFT`) that satisfies all 8 rules simultaneously. This monotonicity invariant is verified by Hypothesis property-based tests in `tests/test_risk_engine.py`.
+
+### 5.2 Persistent Latching Kill Switch (`risk/kill_switch.py`)
+
+```mermaid
+stateDiagram-v2
+    [*] --> Disarmed: First init writes kill_switch.json (active=false)
+    Disarmed --> Latched: Programmatic trip / Operator UI / MCP
+    Disarmed --> Latched: Unapproved, late, or overfilled broker fill
+    Disarmed --> Latched: Drawdown kill-switch tier or daily loss breach
+    Disarmed --> Latched: Flag file (KILL) appears on disk
+    Disarmed --> Latched: kill_switch.json missing or corrupted (fail-closed)
+
+    Latched --> Latched: Process restart (persisted on disk)
+    Latched --> Latched: Deleting KILL flag file (stays latched!)
+    Latched --> Latched: Live Policy edit (stays latched!)
+    Latched --> Disarmed: Explicit operator reset(reason >= 5 chars, actor) -> audited in audit.jsonl
+```
+
+### 5.3 Tamper-Evident Audit Chain (`risk/audit.py`)
+
+Every decision, dry-run check, fill, policy update, and kill-switch transition appends one canonical JSON line to `audit.jsonl`:
+
+```json
+{
+  "seq": 4,
+  "ts": "2026-06-16T14:30:02+00:00",
+  "event": "decision",
+  "prev_hash": "53f119df0885...",
+  "approved": false,
+  "reasons": ["duplicate: client_order_id 'agent-ord-001' was already approved"],
+  "hash": "SHA-256(canonical_json(record_without_hash))"
+}
+```
+
+- Lines are written under an OS lock, flushed, and `os.fsync()`'d before returning to the caller.
+- On startup, `DefaultRiskEngine` replays and verifies the full chain from genesis (`"0" * 64`). Any single-byte edit, deleted line, reordered entry, or truncated tail latches the engine fatal and blocks all orders.
+- Anyone can independently verify a downloaded log using `tradegate verify-audit tradegate-audit.jsonl`.
+
+---
+
+## 6. Web UI & Multi-Session Architecture (`ui/`)
+
+The Web UI (`tradegate ui`) runs on Python's stdlib `ThreadingHTTPServer` with zero npm build steps and zero external CDN calls.
+
+### Key Patterns Used
+1. **Strategy Pattern (`SessionProvider`):**
+   - `SingleSessionProvider`: local developer mode (`tradegate ui` or `--state-dir ./var/ui`).
+   - `SessionManager`: hosted public demo mode (`--multi-session`), isolating every browser visitor in an independent temp directory keyed by a 32-hex `tg_sid` HttpOnly cookie (`SameSite=Lax`), with idle TTL expiration (`--session-ttl`) and LRU eviction at `--max-sessions`.
+   - `GET /healthz` and `HEAD /healthz` never allocate a session or set a cookie, so cloud health probes cannot exhaust visitor slots.
+2. **Strict Boundary Validation (`ui/policy.py`):**
+   - Every JSON POST body passes through frozen Pydantic v2 models (`OrderRequest`, `PolicySettings`, `KillSwitchRequest`) with `extra="forbid"`, rejecting booleans-as-numbers, out-of-range bounds, inconsistent caps (`max_position_weight_pct > max_gross_exposure_pct`), and unknown fields with `HTTP 400`.
+   - Request bodies larger than `64 KiB` drain cleanly and return `HTTP 413` with `Connection: close`.
+3. **Live Policy Reload Invariant (`SandboxSession.update_policy`):**
+   - Validates the new `RiskConfig` *before* touching the running engine.
+   - Releases `DefaultRiskEngine`'s OS lock, reloads a new `DefaultRiskEngine` against the **same** SQLite positions, `risk_state.json`, `kill_switch.json`, and `audit.jsonl`, and appends a signed `policy_updated` record. A latched kill switch can never be bypassed by editing rules.
+4. **Decorator Scenario Registry (`ui/scenarios.py`):**
+   - All 8 live attack scenarios self-register via `@register_scenario("<id>")` and run genuinely through `TradeGateway` / `DefaultRiskEngine` — zero mocked responses.
+5. **Defense-in-Depth Headers (`ui/server.py`):**
+   - Every response sets `Content-Security-Policy` (`script-src 'self'; frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store`.
+   - Static assets are served strictly from an explicit route allowlist (`/assets/styles.css`, `/assets/app.js`) loaded from package resources—path traversal is impossible by construction.
+
+---
+
+## 7. Deliberate Engineering Trade-Offs
+
+| Decision | Why We Chose It | When to Revisit |
+| --- | --- | --- |
+| Stdlib `ThreadingHTTPServer` for `tradegate ui` | Zero extra runtime dependencies (`pip install .` works out of the box), easy to audit, fast container builds. | If hosted traffic exceeds hundreds of concurrent SSE/WebSocket streams, swap `ui/server.py` for Starlette/Uvicorn while keeping `sandbox.py`, `policy.py`, and `scenarios.py` untouched. |
+| Single cohesive `DefaultRiskEngine` (~980 lines) | Keeps locking, two-phase state persistence (`pending` flag), and audit ordering in one readable place rather than scattered across mixins. | Only split if adding fundamentally new asset classes (options/futures margin). |
+| Local OS file locks + SQLite + JSONL | Zero external infra (no Postgres/Redis required to run locally or inside a single container). | If building a multi-node active-active enterprise control plane. |
+| Vanilla HTML/CSS/JS frontend | Zero build pipeline, instant startup, zero supply-chain bloat, strict `script-src 'self'` CSP. | Only if the UI grows into a multi-page enterprise admin console with complex state routing. |
+
+---
+
+## 8. How to Extend TradeGate Cleanly
+
+- **Add a new pre-trade gate or sizing rule:** Add a pure function in `src/tradegate/risk/rules.py`, append it to `GATE_RULES` (or `SIZING_RULES` if monotone in quantity), and add a focused test in `tests/test_risk_engine.py`.
+- **Add a new Web UI attack scenario:** Add one function decorated with `@register_scenario("my_attack")` in `src/tradegate/ui/scenarios.py`, add its button in `src/tradegate/ui/static/index.html`, and add it to `SCENARIO_ORDER` in `app.js`.
+- **Add a new paper/sandbox broker adapter:** Implement the `BrokerAdapter` protocol (`src/tradegate/core/protocols.py`), enforce paper/sandbox URL & mode refusal in `__init__`, and wire it into `build_gateway_from_env()` in `src/tradegate/mcp_server.py`.
+
+---
+
+## 9. Verification Commands
+
+```bash
+# Lint + format check
+ruff check src tests
+ruff format --check src tests
+
+# Full test suite (unit, property-based Hypothesis, CLI, MCP, HTTP UI)
+pytest -v
+
+# Reproducible CLI benchmark
+tradegate demo
+
+# Local / hosted interactive desk
+tradegate ui --multi-session
+```
