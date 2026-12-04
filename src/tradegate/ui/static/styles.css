@@ -1353,6 +1353,65 @@ dialog::backdrop {
 
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 
+.pro-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.pro-tier {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pro-tier-accent {
+  border-color: rgba(48, 209, 88, 0.4);
+  background: rgba(48, 209, 88, 0.05);
+}
+
+.pro-tier-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pro-tier-name {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.pro-tier-price {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #30d158;
+  background: rgba(48, 209, 88, 0.12);
+  border: 1px solid rgba(48, 209, 88, 0.25);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+
+.pro-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 680px) {
+  .pro-grid { grid-template-columns: 1fr; }
+}
+
 @media (max-width: 1220px) {
   .shell { height: auto; overflow: auto; }
   .grid { grid-template-columns: 1fr; }

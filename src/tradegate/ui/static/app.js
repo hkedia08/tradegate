@@ -893,6 +893,13 @@
   $("mcpCloseBtn").addEventListener("click", () => $("mcpDialog").close());
   $("mcpDoneBtn").addEventListener("click", () => $("mcpDialog").close());
 
+  // Pro / Early Access Sheet
+  if ($("proBtn")) {
+    $("proBtn").addEventListener("click", () => $("proDialog").showModal());
+    $("proCloseBtn").addEventListener("click", () => $("proDialog").close());
+    $("proDoneBtn").addEventListener("click", () => $("proDialog").close());
+  }
+
   $("mcpDialog").addEventListener("click", async (ev) => {
     const btn = ev.target.closest("button[data-copy]");
     if (!btn) return;

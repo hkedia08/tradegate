@@ -45,6 +45,8 @@
     <div class="topbar-right">
       <button type="button" id="policyBtn" title="Change safety limits and blocked stocks">Rules</button>
       <button type="button" id="mcpBtn" title="Connect Claude, Cursor, or Copilot in 1 minute">Use With AI</button>
+      <button type="button" id="proBtn" title="Live broker adapters, alerts &amp; team early access">Pro / Brokers</button>
+      <a class="btn-link" href="https://github.com/hkedia08/tradegate" target="_blank" rel="noopener noreferrer" title="View open-source repository on GitHub">GitHub</a>
       <button type="button" class="pill pill-green" id="auditBadge" title="Verify tamper-proof history">Verified · 0</button>
       <button type="button" id="resetBtn" title="Start fresh with $100,000 paper money">Reset</button>
     </div>
@@ -448,6 +450,51 @@
   <div class="dlg-ftr">
     <a class="btn-link" href="/api/audit/download" download="tradegate-audit.jsonl">Download Log (.jsonl)</a>
     <button type="button" id="mcpDoneBtn" class="btn-white">Done</button>
+  </div>
+</dialog>
+
+<!-- PRO / EARLY ACCESS SHEET -->
+<dialog id="proDialog" class="dlg-wide">
+  <div class="dlg-hdr">
+    <span>TradeGate Open Source &amp; Pro Early Access</span>
+    <button type="button" class="btn-sm" id="proCloseBtn">Close</button>
+  </div>
+  <div class="dlg-body">
+    <div class="dlg-sub">
+      Core execution firewall is MIT open source for local &amp; Alpaca paper accounts. Building an AI trading agent that needs live broker adapters or team alerts? Join early access.
+    </div>
+    <div class="pro-grid">
+      <div class="pro-tier">
+        <div class="pro-tier-hdr">
+          <span class="pro-tier-name">Open Source (MIT)</span>
+          <span class="pro-tier-price">Free</span>
+        </div>
+        <ul class="pro-list">
+          <li>17 deterministic pre-trade risk gates</li>
+          <li>Monotone binary-search auto-downsizing</li>
+          <li>Disk-latched kill switch &amp; SHA-256 audit chain</li>
+          <li>MCP server + Local SQLite &amp; Alpaca Paper adapters</li>
+        </ul>
+      </div>
+      <div class="pro-tier pro-tier-accent">
+        <div class="pro-tier-hdr">
+          <span class="pro-tier-name">Pro / Team</span>
+          <span class="pro-tier-price">Early Access</span>
+        </div>
+        <ul class="pro-list">
+          <li>Production broker adapters (Alpaca Live, IBKR, Hyperliquid, Zerodha)</li>
+          <li>Instant Slack / Telegram / Webhook kill-switch alerts</li>
+          <li>Multi-account &amp; multi-agent portfolio risk limits</li>
+          <li>Signed compliance audit exports &amp; priority integration support</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  <div class="dlg-ftr">
+    <a class="btn-link" href="https://paper-trading-demo-pink.vercel.app/" target="_blank" rel="noopener noreferrer">Trading Desk Demo</a>
+    <a class="btn-link" href="https://github.com/hkedia08/tradegate" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
+    <a class="btn-link btn-white" href="mailto:harshkedia600@gmail.com?subject=TradeGate%20Pro%20Early%20Access&amp;body=Hi%20Harsh%2C%0A%0AI%27m%20building%20an%20AI%20trading%20agent%20and%20interested%20in%20TradeGate%20Pro.%0A%0ABroker(s)%20I%20use%3A%20%0AAgent%20stack%3A%20">Request Early Access</a>
+    <button type="button" id="proDoneBtn">Done</button>
   </div>
 </dialog>
 
