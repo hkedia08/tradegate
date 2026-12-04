@@ -98,7 +98,7 @@ def _load_mcp_server_class() -> type[Any]:
             return FastMCP
         except ImportError as exc:
             raise ImportError(
-                "The official MCP SDK is required to run the MCP server; install with `pip install tradegate[mcp]`"
+                'The official MCP SDK is required to run the MCP server; install with `pip install "git+https://github.com/hkedia08/tradegate.git#egg=tradegate[mcp]"`'
             ) from exc
 
 
