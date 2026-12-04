@@ -155,13 +155,15 @@ html, body {
   align-items: center;
   gap: 11px;
   height: 38px;
+  width: fit-content;
+  justify-self: center;
   padding: 0 7px 0 14px;
   border-radius: var(--radius-pill);
   background: #0b0d11;
   border: 1px solid var(--green-ring);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 4px 18px rgba(0, 0, 0, 0.55);
   transition: all 240ms var(--ease);
-  max-width: 460px;
+  max-width: 100%;
 }
 
 .ks-island.latched {
@@ -225,7 +227,15 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 6px;
+}
+
+.topbar-right button,
+.topbar-right .btn-link,
+.topbar-right .pill {
+  height: 32px;
+  padding: 0 11px;
+  line-height: 1;
 }
 
 /* Buttons */
