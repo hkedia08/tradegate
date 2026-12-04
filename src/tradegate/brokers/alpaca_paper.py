@@ -113,7 +113,7 @@ class AlpacaPaperBroker:
             import httpx
         except ImportError as exc:
             raise ImportError(
-                "httpx is required for AlpacaPaperBroker; install with `pip install tradegate[alpaca]`"
+                'httpx is required for AlpacaPaperBroker; install with `pip install "git+https://github.com/hkedia08/tradegate.git#egg=tradegate[alpaca]"`'
             ) from exc
 
         self._clock = clock
