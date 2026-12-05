@@ -39,7 +39,10 @@ class _FakeResponse:
 
 
 def test_webhook_url_validation_blocks_http_and_loopback() -> None:
-    assert validate_webhook_url("https://hooks.slack.com/services/T0/B0/XYZ") == "https://hooks.slack.com/services/T0/B0/XYZ"
+    assert (
+        validate_webhook_url("https://hooks.slack.com/services/T0/B0/XYZ")
+        == "https://hooks.slack.com/services/T0/B0/XYZ"
+    )
     with pytest.raises(ValueError, match="https://"):
         validate_webhook_url("http://hooks.slack.com/services/T0/B0/XYZ")
     with pytest.raises(ValueError, match="loopback"):
