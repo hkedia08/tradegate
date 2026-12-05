@@ -10,6 +10,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from tradegate.demo import run_demo
+from tradegate.doctor import run_doctor, write_starter_config
 from tradegate.mcp_server import run_mcp_stdio
 from tradegate.risk.audit import verify_audit_log
 from tradegate.ui import run_ui_server
@@ -71,6 +72,35 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_init(args: argparse.Namespace) -> int:
+    target = Path(args.output)
+    try:
+        written = write_starter_config(target, force=args.force)
+    except FileExistsError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    print(f"Created starter TradeGate policy: {written}")
+    print(f"Next: run `tradegate doctor --config {written}` to verify your setup.")
+    return 0
+
+
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    report = run_doctor(
+        config_path=Path(args.config) if args.config else None,
+        state_dir=Path(args.state_dir) if args.state_dir else None,
+    )
+    if args.json:
+        print(json.dumps(report, indent=2))
+        return 0 if report["ok"] else 1
+    print("TradeGate Diagnostics")
+    print("=" * 68)
+    for item in report["checks"]:
+        print(f"[{item['status']:4s}] {item['name']:12s} - {item['detail']}")
+    print("-" * 68)
+    print("Status: READY" if report["ok"] else "Status: ACTION REQUIRED")
+    return 0 if report["ok"] else 1
+
+
 def _cmd_ui(args: argparse.Namespace) -> int:
     return run_ui_server(
         host=args.host,
@@ -110,6 +140,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_mcp.add_argument("--initial-cash", help="Initial cash for the local paper broker (default: 100000).")
     p_mcp.set_defaults(func=_cmd_mcp)
+
+    p_init = sub.add_parser("init", help="Create a starter tradegate.toml risk policy in the current directory.")
+    p_init.add_argument(
+        "-o",
+        "--output",
+        default="tradegate.toml",
+        help="Destination path for the starter policy file (default: tradegate.toml).",
+    )
+    p_init.add_argument("--force", action="store_true", help="Overwrite an existing policy file.")
+    p_init.set_defaults(func=_cmd_init)
+
+    p_doctor = sub.add_parser(
+        "doctor",
+        help="Run 6 diagnostic checks (Python, extras, config, audit, kill switch, env).",
+    )
+    p_doctor.add_argument("--config", help="Path to tradegate.toml to validate.")
+    p_doctor.add_argument("--state-dir", help="State directory containing audit.jsonl and kill_switch.json.")
+    p_doctor.add_argument("--json", action="store_true", help="Output diagnostics as JSON.")
+    p_doctor.set_defaults(func=_cmd_doctor)
 
     p_ui = sub.add_parser("ui", help="Launch the interactive local Web UI backed by the live paper firewall.")
     p_ui.add_argument("--host", default="127.0.0.1", help="Bind host address (default: 127.0.0.1).")

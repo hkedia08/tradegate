@@ -1,5 +1,6 @@
 """TradeGate: deterministic pre-trade execution firewall and MCP server for AI trading agents."""
 
+from .alerts import AlertDelivery, WebhookAlertNotifier
 from .brokers import (
     ALPACA_PAPER_BASE_URL,
     AlpacaPaperBroker,
@@ -55,6 +56,7 @@ __version__ = "0.1.0"
 __all__ = [
     "ALPACA_PAPER_BASE_URL",
     "AccountSnapshot",
+    "AlertDelivery",
     "AlpacaPaperBroker",
     "AuditLogError",
     "AuditVerification",
@@ -92,6 +94,7 @@ __all__ = [
     "TradeGateway",
     "TradingMode",
     "UnknownOrderError",
+    "WebhookAlertNotifier",
     "__version__",
     "load_config",
     "parse_config",

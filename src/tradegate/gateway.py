@@ -9,6 +9,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
+from tradegate.alerts import WebhookAlertNotifier
 from tradegate.brokers.errors import OrderRejectedError
 from tradegate.core.clock import utc_now
 from tradegate.core.models import (
@@ -39,10 +40,12 @@ class TradeGateway:
         broker: BrokerAdapter,
         *,
         clock: Callable[[], datetime] = utc_now,
+        alert_notifier: WebhookAlertNotifier | None = None,
     ) -> None:
         self.engine = engine
         self.broker = broker
         self._clock = clock
+        self._alerts = alert_notifier
         self._lock = threading.RLock()
 
     def close(self) -> None:
@@ -203,6 +206,15 @@ class TradeGateway:
             merged_prices = self._collect_prices(account, order.instrument, reference_price, prices)
             decision = self.engine.check(order, account, merged_prices)
             if not decision.approved:
+                if self._alerts is not None:
+                    self._alerts.notify_blocked_order(
+                        client_order_id=order.client_order_id,
+                        symbol=order.instrument.symbol,
+                        side=order.side.value,
+                        quantity=quantity_json(order.quantity),
+                        reasons=list(decision.reasons),
+                        audit_hash=decision.audit_hash,
+                    )
                 return {
                     "approved": False,
                     "submitted": False,
@@ -362,6 +374,12 @@ class TradeGateway:
         """Latch the kill switch active and record the event in the audit chain."""
         with self._lock:
             ks = self.engine.activate_kill_switch(reason=reason, actor=actor)
+            if self._alerts is not None:
+                self._alerts.notify_kill_switch(
+                    reason=ks.reason or reason,
+                    actor=ks.activated_by or actor,
+                    audit_hash=self.engine.audit.last_hash,
+                )
             return {
                 "active": ks.active,
                 "reason": ks.reason,
