@@ -1,5 +1,7 @@
 # TradeGate
 
+<!-- mcp-name: io.github.hkedia08/tradegate -->
+
 Deterministic pre-trade execution firewall, tamper-evident audit log, and MCP server for AI trading agents.
 
 TradeGate sits between an AI agent (or strategy loop) and a paper/sandbox broker adapter. Every order passes through fail-closed pre-trade gates, monotone sizing rules, an OS-level single-writer lock, a persistent latching kill switch, and an fsynced SHA-256 hash-chained `audit.jsonl`.
@@ -57,11 +59,20 @@ pip install -e ".[dev]"
 
 ## Quickstart
 
+Create a starter `tradegate.toml` policy and run the 6-point diagnostic check:
+
+```bash
+tradegate init
+tradegate doctor --config tradegate.toml
+```
+
 Run the reproducible local demo (zero credentials, zero network calls):
 
 ```bash
 tradegate demo
 ```
+
+For drop-in wrappers with **TradingAgents**, **LangGraph**, **OpenAI Agents SDK**, and **CrewAI**, see [`examples/`](examples/README.md). Set `TRADEGATE_WEBHOOK_URL` (HTTPS Slack, Discord, Telegram, or JSON webhook) to receive real-time kill-switch and blocked-order alerts.
 
 Sample output captured directly from `tradegate demo` on Windows (Python 3.12.10):
 

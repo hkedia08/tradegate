@@ -1,0 +1,46 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.hkedia08/tradegate",
+  "description": "Deterministic pre-trade execution firewall, latching kill switch, and SHA-256 hash-chained audit log for AI trading agents (paper & sandbox only).",
+  "repository": {
+    "url": "https://github.com/hkedia08/tradegate",
+    "source": "github"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "tradegate-firewall",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "TRADEGATE_BROKER",
+          "description": "Paper broker backend: 'local' (SQLite, no keys) or 'alpaca-paper'.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "ALPACA_API_KEY",
+          "description": "Alpaca Paper Trading API key (only used when TRADEGATE_BROKER=alpaca-paper).",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "ALPACA_SECRET_KEY",
+          "description": "Alpaca Paper Trading secret key (only used when TRADEGATE_BROKER=alpaca-paper).",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "TRADEGATE_WEBHOOK_URL",
+          "description": "Optional HTTPS Slack, Discord, Telegram, or JSON webhook URL for kill-switch and blocked-order alerts.",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}
