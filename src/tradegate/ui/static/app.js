@@ -124,8 +124,12 @@
       banner.classList.add("latched");
       ksDot.className = "status-dot dot-red";
       brandDot.className = "status-dot dot-red";
-      ksLabel.textContent = ks.reason ? `Trading Frozen — ${ks.reason}` : "Trading Frozen (Emergency Stop)";
-      banner.title = ks.reason || "Emergency stop active";
+      const reason = ks.reason || "";
+      const shortReason = reason.toLowerCase().includes("reconciliation")
+        ? "Rogue Fill Detected"
+        : (reason.length > 26 ? `${reason.slice(0, 26)}…` : reason);
+      ksLabel.textContent = shortReason ? `Trading Frozen · ${shortReason}` : "Trading Frozen · Emergency Stop";
+      banner.title = reason || "Emergency stop active";
       ksBtn.textContent = "Resume";
     } else {
       banner.classList.remove("latched");
