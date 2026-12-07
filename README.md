@@ -2,6 +2,8 @@
 
 <!-- mcp-name: io.github.hkedia08/tradegate -->
 
+[![Live Demo](https://img.shields.io/badge/live%20demo-Azure%20Container%20Apps-0078D4.svg)](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io)
+
 Deterministic pre-trade execution firewall, tamper-evident audit log, and MCP server for AI trading agents.
 
 TradeGate sits between an AI agent (or strategy loop) and a paper/sandbox broker adapter. Every order passes through fail-closed pre-trade gates, monotone sizing rules, an OS-level single-writer lock, a persistent latching kill switch, and an fsynced SHA-256 hash-chained `audit.jsonl`.
@@ -108,6 +110,8 @@ tradegate verify-audit path/to/audit.jsonl
 ```
 
 ## Interactive Web UI
+
+**Live Hosted Sandbox (always-warm, zero login):** [tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io) — hosted on Azure Container Apps (`minReplicas=1`, auto-scaling up to `5` replicas, isolated multi-session sandbox up to `256` concurrent sessions).
 
 Launch the local interactive execution firewall desk in your browser (zero extra dependencies, zero network calls, 100% backed by `TradeGateway`, `DefaultRiskEngine`, `LocalPaperBroker`, `KillSwitch`, and fsynced `audit.jsonl`):
 
