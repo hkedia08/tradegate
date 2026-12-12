@@ -36,7 +36,10 @@ def _cmd_verify_audit(args: argparse.Namespace) -> int:
     elif result.ok:
         print(f"OK: {result.records} audit record(s) verified (tail={result.latest_hash[:16]}...)")
     else:
-        print(f"FAILED: audit verification failed for {args.path} ({len(result.problems)} problem(s))", file=sys.stderr)
+        print(
+            f"FAILED: audit verification failed for {args.path} ({len(result.problems)} problem(s))",
+            file=sys.stderr,
+        )
         for problem in result.problems:
             print(f"  - {problem}", file=sys.stderr)
     return 0 if result.ok else 1
@@ -86,8 +89,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
         print(f"Created TradeGate policy ({preset.name}): {written}")
         print(f"Validate: tradegate doctor --config {written}")
         print(
-            f"Proxy:    tradegate proxy --policy {written} "
-            f"--broker-profile {preset.broker_profile} -- <upstream-mcp>"
+            f"Proxy:    tradegate proxy --policy {written} --broker-profile {preset.broker_profile} -- <upstream-mcp>"
         )
         return 0
 
@@ -183,9 +185,18 @@ def build_parser() -> argparse.ArgumentParser:
         default="generic",
         help="Broker MCP tool schema profile (default: generic).",
     )
-    p_proxy.add_argument("--state-dir", help="Optional fallback state directory when --policy is omitted.")
-    p_proxy.add_argument("--initial-cash", help="Shadow account equity/cash for sizing checks (default: 100000).")
-    p_proxy.add_argument("--prices", help='Optional JSON map of reference prices, e.g. \'{"AAPL":"200"}\'.')
+    p_proxy.add_argument(
+        "--state-dir",
+        help="Optional fallback state directory when --policy is omitted.",
+    )
+    p_proxy.add_argument(
+        "--initial-cash",
+        help="Shadow account equity/cash for sizing checks (default: 100000).",
+    )
+    p_proxy.add_argument(
+        "--prices",
+        help='Optional JSON map of reference prices, e.g. \'{"AAPL":"200"}\'.',
+    )
     p_proxy.add_argument(
         "upstream_cmd",
         nargs=argparse.REMAINDER,
@@ -194,19 +205,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_proxy.set_defaults(func=_cmd_proxy)
 
     p_demo = sub.add_parser("demo", help="Run a reproducible local end-to-end firewall demonstration.")
-    p_demo.add_argument("--keep-dir", help="Optional directory to retain generated SQLite, state, and audit files.")
+    p_demo.add_argument(
+        "--keep-dir",
+        help="Optional directory to retain generated SQLite, state, and audit files.",
+    )
     p_demo.add_argument("--json", action="store_true", help="Output structured JSON report.")
     p_demo.set_defaults(func=_cmd_demo)
 
     p_mcp = sub.add_parser("mcp", help="Start the TradeGate MCP server over stdio.")
     p_mcp.add_argument("--config", help="Path to TOML/JSON/YAML RiskConfig file.")
-    p_mcp.add_argument("--state-dir", help="Directory for durable risk state, kill switch, audit log, and paper DB.")
+    p_mcp.add_argument(
+        "--state-dir",
+        help="Directory for durable risk state, kill switch, audit log, and paper DB.",
+    )
     p_mcp.add_argument(
         "--broker",
         choices=("local", "alpaca-paper"),
         help="Paper broker adapter to back the MCP server (default: local).",
     )
-    p_mcp.add_argument("--initial-cash", help="Initial cash for the local paper broker (default: 100000).")
+    p_mcp.add_argument(
+        "--initial-cash",
+        help="Initial cash for the local paper broker (default: 100000).",
+    )
     p_mcp.set_defaults(func=_cmd_mcp)
 
     p_init = sub.add_parser(
@@ -232,11 +252,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run 6 diagnostic checks (Python, extras, config, audit, kill switch, env).",
     )
     p_doctor.add_argument("--config", help="Path to tradegate.toml to validate.")
-    p_doctor.add_argument("--state-dir", help="State directory containing audit.jsonl and kill_switch.json.")
+    p_doctor.add_argument(
+        "--state-dir",
+        help="State directory containing audit.jsonl and kill_switch.json.",
+    )
     p_doctor.add_argument("--json", action="store_true", help="Output diagnostics as JSON.")
     p_doctor.set_defaults(func=_cmd_doctor)
 
-    p_ui = sub.add_parser("ui", help="Launch the interactive local Web UI backed by the live paper firewall.")
+    p_ui = sub.add_parser(
+        "ui",
+        help="Launch the interactive local Web UI backed by the live paper firewall.",
+    )
     p_ui.add_argument("--host", default="127.0.0.1", help="Bind host address (default: 127.0.0.1).")
     p_ui.add_argument("--port", type=int, default=None, help="Bind port (default: $PORT or 8790).")
     p_ui.add_argument(
@@ -260,7 +286,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=1800,
         help="Idle TTL in seconds before evicting a visitor sandbox in --multi-session mode (default: 1800).",
     )
-    p_ui.add_argument("--no-browser", action="store_true", help="Do not open a browser window automatically.")
+    p_ui.add_argument(
+        "--no-browser",
+        action="store_true",
+        help="Do not open a browser window automatically.",
+    )
     p_ui.set_defaults(func=_cmd_ui)
 
     return parser
