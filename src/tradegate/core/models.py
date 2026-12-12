@@ -13,6 +13,7 @@ from .quantity import DEFAULT_QTY_STEP, Quantity, as_quantity
 class Market(Enum):
     US = "US"
     IN = "IN"
+    CRYPTO = "CRYPTO"
 
 
 class Side(Enum):
@@ -126,6 +127,8 @@ class RiskDecision:
     adjusted_quantity: Quantity | None = None
     warnings: tuple[str, ...] = ()
     audit_hash: str | None = None
+    requires_human_approval: bool = False
+    approval_token: str | None = None
 
 
 @dataclass(frozen=True)

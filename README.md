@@ -2,35 +2,116 @@
 
 <!-- mcp-name: io.github.hkedia08/tradegate -->
 
-[![Live Demo](https://img.shields.io/badge/live%20demo-Azure%20Container%20Apps-0078D4.svg)](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io)
+[![Chaos Agent Arena](https://img.shields.io/badge/Chaos%20Agent%20Arena-Live%20Demo-30d158.svg)](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io)
+[![PyPI](https://img.shields.io/badge/version-0.2.0-0a84ff.svg)](https://github.com/hkedia08/tradegate)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Deterministic pre-trade execution firewall, tamper-evident audit log, and MCP server for AI trading agents.
+**The Cloudflare WAF for AI Trading Agents.**
 
-TradeGate sits between an AI agent (or strategy loop) and a paper/sandbox broker adapter. Every order passes through fail-closed pre-trade gates, monotone sizing rules, an OS-level single-writer lock, a persistent latching kill switch, and an fsynced SHA-256 hash-chained `audit.jsonl`.
+A universal, **1-line MCP safety proxy**, declarative `policy.yaml` risk engine, human-in-the-loop (HITL) soft-cap gate, latching kill switch, and fsynced **SHA-256 hash-chained audit log** that sits in front of *any* broker MCP server in `<1ms` — with **zero broker credential storage**.
 
-> **Scope and limitations:** TradeGate is **paper and sandbox only**. Both included broker adapters (`LocalPaperBroker` and `AlpacaPaperBroker`) refuse `LIVE` mode and live broker endpoints fail-closed. TradeGate enforces execution safety and auditability; it contains no trading strategies, alpha models, or return claims.
+**[Try the Live Chaos Agent Arena (no login, 10 seconds) &rarr;](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io)** — click **Run All 6 Rogue Agent Attacks** to watch fat-finger hallucinations, 504 retry storms, after-hours buys, revenge drawdown trades, unlisted meme ticker injections, and soft-cap HITL escalations get intercepted in real time.
+
+> **Scope and limitations:** TradeGate enforces execution safety and auditability; it contains no trading strategies, alpha models, or return claims. The included built-in broker adapters (`LocalPaperBroker` and `AlpacaPaperBroker`) are paper/sandbox only and refuse live endpoints fail-closed.
+
+## Why TradeGate?
+
+Brokers are shipping native MCP servers with **zero external agent risk caps**, while single-broker wrappers only guard a narrow slice of Alpaca market/limit orders. TradeGate wraps *any* upstream MCP server in one line:
+
+| Capability | **TradeGate v3** | TradeMemory Protocol | Native Broker MCPs (Alpaca / Robinhood / Public) | Raw LLM Agent |
+| --- | :---: | :---: | :---: | :---: |
+| **1-Line Universal MCP Stdio Proxy** | Yes (6 broker profiles) | Alpaca only | No | No |
+| **Brokers Supported** | **Alpaca, Zerodha Kite, IBKR, Hyperliquid, Coinbase, Generic** | Alpaca only | Single broker only | Any |
+| **Order Types Covered** | Market, Limit, MOO, Stop/Stop-Limit, Trailing, Replace, Options, Perps | Basic market/limit only | Pass-through | Unchecked |
+| **Declarative `policy.yaml` + Presets** | Yes (`alpaca-pdt-safe`, `sebi-retail-guard`, `crypto-perp-anti-liq`, `strict-sandbox`) | Partial | No | Prompt-only (bypassable) |
+| **Duplicate 504 Retry Storm Suppression** | Yes (`client_order_id` + fingerprint window) | No | No | No |
+| **Human-in-the-Loop (HITL) Soft-Cap Gate** | Yes (`REQUIRE_HUMAN_APPROVAL` + Slack/Telegram/Discord + tokens) | No | No | No |
+| **Monotone Binary-Search Auto-Downsize** | Yes | No | No | No |
+| **Disk-Latched Kill Switch & OS Writer Lock** | Yes | No | No | No |
+| **Tamper-Evident SHA-256 Audit Chain + CLI Verifier** | Yes (`tradegate verify audit.jsonl`) | No | No | No |
+| **Zero Broker Credential Storage** | Yes (env passthrough only) | Yes | Broker keys | Full access |
+| **Interactive Chaos Agent Arena Web Demo** | Yes (live hosted + `tradegate ui`) | No | No | No |
+
+## 30-Second Quickstart (1-Line MCP Proxy)
+
+```bash
+# 1. Install TradeGate
+pip install -e ".[all]"
+
+# 2. Generate a curated declarative policy.yaml in 1 second
+tradegate init --preset alpaca-pdt-safe
+# Other presets: sebi-retail-guard | crypto-perp-anti-liq | strict-sandbox
+
+# 3. Validate policy, environment, kill switch, and audit chain
+tradegate doctor --config policy.yaml
+
+# 4. Wrap ANY upstream broker MCP server in 1 line
+tradegate proxy --policy policy.yaml --broker-profile alpaca -- uvx alpaca-mcp-server
+```
+
+### Drop into Claude Desktop, Cursor, or Windsurf
+
+Replace your raw broker MCP command with `tradegate proxy` — read-only tools (`get_quote`, `get_positions`, `get_watchlist`) pass straight through unchanged, while every order tool is normalized and checked synchronously before it can touch the broker:
+
+```json
+{
+  "mcpServers": {
+    "tradegate-alpaca": {
+      "command": "tradegate",
+      "args": [
+        "proxy",
+        "--policy", "./policy.yaml",
+        "--broker-profile", "alpaca",
+        "--",
+        "uvx", "alpaca-mcp-server"
+      ],
+      "env": {
+        "ALPACA_API_KEY": "PK_YOUR_PAPER_KEY",
+        "ALPACA_SECRET_KEY": "YOUR_PAPER_SECRET"
+      }
+    }
+  }
+}
+```
+
+Swap `--broker-profile` for `zerodha` (India NSE/BSE INR + IST hours), `ibkr`, `hyperliquid` (24/7 fractional crypto), `coinbase`, or `generic` (regex/schema auto-detection). TradeGate never stores or logs your broker credentials.
+
+### Cryptographic Audit Verification
+
+Every startup, dry-run check, blocked attack, HITL escalation, approval, fill, and kill-switch transition is appended to `audit.jsonl` with `seq`, `prev_hash`, and `hash = SHA-256(canonical_json(record))`, flushed and fsynced. Verify any log independently (exits `0` if intact, `1` on any single-byte edit):
+
+```bash
+tradegate verify tradegate_state/audit.jsonl
+tradegate verify tradegate_state/audit.jsonl --json
+```
+
+### Human-in-the-Loop (HITL) Soft-Cap Approval
+
+Configure `soft_notional_limit` and `hitl_webhook_url` in `policy.yaml` so orders between your soft cap and hard cap pause deterministically with `REQUIRE_HUMAN_APPROVAL`, emit a signed `hitl-...` approval token, and dispatch rich Slack Block Kit, Discord Embed, or Telegram Markdown cards without ever touching the upstream broker until a human approves.
 
 For a full walkthrough of the codebase, data flows, Mermaid diagrams, invariants, and extension guide, see **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 
 ## Architecture
 
 ```
-AI Agent / MCP Client (Claude, Copilot, Cursor)
+AI Agent / MCP Client (Claude Desktop, Cursor, Windsurf, OpenAI Agents, LangGraph)
                     |
-                    |  MCP over stdio (`tradegate mcp` / `tradegate-mcp`)
+                    |  1-Line MCP Stdio Proxy (`tradegate proxy --policy policy.yaml -- ...`)
                     v
-             +--------------+
-             | TradeGateway |
-             +--------------+
+         +---------------------+
+         |   TradeGate Proxy   |  <-- Read-only tools pass straight through
+         |  6 Broker Profiles  |  <-- Order tools normalized to OrderIntent
+         +---------------------+
                |          |
                v          v
-  +------------------+  +------------------------------------+
-  | DefaultRiskEngine|  | BrokerAdapter (Paper/Sandbox only) |
-  |------------------|  |------------------------------------|
-  | 17 gate rules    |  | - LocalPaperBroker (SQLite)        |
-  |  8 sizing rules  |  | - AlpacaPaperBroker (HTTPS paper   |
-  | Monotone bsearch |  |   allowlist only; refuses live)    |
-  | OS writer lock   |  +------------------------------------+
+  +------------------+  +------------------------------------------+
+  | DefaultRiskEngine|  | Upstream Broker MCP Server (or Paper DB) |
+  |------------------|  |------------------------------------------|
+  | 17 gate rules    |  | - Alpaca / Zerodha Kite / IBKR           |
+  |  8 sizing rules  |  | - Hyperliquid / Coinbase / Generic MCP   |
+  | HITL soft-cap    |  | - Built-in LocalPaperBroker (SQLite)     |
+  | Monotone bsearch |  +------------------------------------------+
+  | OS writer lock   |
   | Latching KillSw  |
   | SHA-256 audit    |
   +------------------+

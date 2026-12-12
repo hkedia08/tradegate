@@ -80,8 +80,10 @@ class TradeGateway:
         resolved_market = market if isinstance(market, Market) else Market(market.strip().upper())
         resolved_side = side if isinstance(side, Side) else Side(side.strip().upper())
         resolved_type = order_type if isinstance(order_type, OrderType) else OrderType(order_type.strip().upper())
-        resolved_exchange = exchange or ("NASDAQ" if resolved_market is Market.US else "NSE")
-        resolved_currency = currency or ("USD" if resolved_market is Market.US else "INR")
+        default_exchange = {Market.US: "NASDAQ", Market.IN: "NSE", Market.CRYPTO: "CRYPTO"}[resolved_market]
+        default_currency = {Market.US: "USD", Market.IN: "INR", Market.CRYPTO: "USD"}[resolved_market]
+        resolved_exchange = exchange or default_exchange
+        resolved_currency = currency or default_currency
         resolved_limit = None if limit_price is None else Decimal(str(limit_price))
         inst = Instrument(
             symbol=symbol.strip().upper(),
@@ -167,6 +169,8 @@ class TradeGateway:
                 "adjusted_quantity": (
                     quantity_json(decision.adjusted_quantity) if decision.adjusted_quantity is not None else None
                 ),
+                "requires_human_approval": decision.requires_human_approval,
+                "approval_token": decision.approval_token,
                 "reasons": list(decision.reasons),
                 "warnings": list(decision.warnings),
                 "audit_hash": decision.audit_hash,
@@ -206,7 +210,34 @@ class TradeGateway:
             merged_prices = self._collect_prices(account, order.instrument, reference_price, prices)
             decision = self.engine.check(order, account, merged_prices)
             if not decision.approved:
-                if self._alerts is not None:
+                if decision.requires_human_approval:
+                    hitl_notifier = self._alerts
+                    hitl_url = self.engine.config.limits.hitl_webhook_url
+                    if hitl_url and (hitl_notifier is None or hitl_notifier.webhook_url != hitl_url):
+                        hitl_notifier = WebhookAlertNotifier(hitl_url)
+                    if hitl_notifier is not None:
+                        ref_p = merged_prices.get(
+                            f"{order.instrument.market.value}:{order.instrument.symbol}",
+                            merged_prices.get(order.instrument.symbol, order.limit_price or Decimal("0")),
+                        )
+                        eff_qty = (
+                            decision.adjusted_quantity
+                            if decision.adjusted_quantity is not None
+                            else order.quantity
+                        )
+                        est_notional = ref_p * Decimal(str(eff_qty))
+                        soft_cap = self.engine.config.limits.soft_notional_limit
+                        hitl_notifier.notify_hitl_approval(
+                            client_order_id=order.client_order_id,
+                            symbol=order.instrument.symbol,
+                            side=order.side.value,
+                            quantity=quantity_json(eff_qty),
+                            notional=f"{est_notional:.2f}",
+                            soft_limit=f"{soft_cap:.2f}" if soft_cap is not None else "n/a",
+                            approval_token=decision.approval_token or "",
+                            audit_hash=decision.audit_hash,
+                        )
+                elif self._alerts is not None:
                     self._alerts.notify_blocked_order(
                         client_order_id=order.client_order_id,
                         symbol=order.instrument.symbol,
@@ -215,14 +246,23 @@ class TradeGateway:
                         reasons=list(decision.reasons),
                         audit_hash=decision.audit_hash,
                     )
+                rejected_status = (
+                    "REQUIRE_HUMAN_APPROVAL"
+                    if decision.requires_human_approval
+                    else OrderStatus.REJECTED.value
+                )
                 return {
                     "approved": False,
                     "submitted": False,
                     "client_order_id": order.client_order_id,
                     "broker_order_id": None,
-                    "status": OrderStatus.REJECTED.value,
+                    "status": rejected_status,
                     "requested_quantity": quantity_json(order.quantity),
-                    "adjusted_quantity": None,
+                    "adjusted_quantity": (
+                        quantity_json(decision.adjusted_quantity) if decision.adjusted_quantity is not None else None
+                    ),
+                    "requires_human_approval": decision.requires_human_approval,
+                    "approval_token": decision.approval_token,
                     "fill": None,
                     "reasons": list(decision.reasons),
                     "warnings": list(decision.warnings),
@@ -400,3 +440,14 @@ class TradeGateway:
                 "last_reset_reason": ks.last_reset_reason,
                 "audit_hash": self.engine.audit.last_hash,
             }
+
+    def approve_hitl(
+        self,
+        *,
+        token: str,
+        actor: str,
+        reason: str = "Operator approved soft-cap order",
+    ) -> dict[str, Any]:
+        """Approve a pending human-in-the-loop soft-cap order token."""
+        with self._lock:
+            return self.engine.approve_hitl(token, actor=actor, reason=reason)

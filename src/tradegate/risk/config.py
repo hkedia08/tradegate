@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from tradegate.alerts import validate_webhook_url
 from tradegate.core.models import Market, TradingMode
 
 ZERO = Decimal("0")
@@ -109,6 +110,14 @@ def _default_markets() -> dict[Market, MarketConfig]:
             moo_cutoff_minutes=7,
             fees=FeeConfig(buy_bps=Decimal("12"), sell_bps=Decimal("11"), sell_fixed=Decimal("20")),
         ),
+        Market.CRYPTO: MarketConfig(
+            timezone="UTC",
+            session_open=time(0, 0),
+            session_close=time(23, 59),
+            weekdays=(0, 1, 2, 3, 4, 5, 6),
+            enforce_hours=False,
+            fees=FeeConfig(buy_bps=Decimal("5"), sell_bps=Decimal("5")),
+        ),
     }
 
 
@@ -128,7 +137,25 @@ class Limits(_Model):
     max_clock_skew_seconds: int = Field(default=60, ge=0)
     allow_downsize: bool = False
     credit_pending_sells: bool = False
+    soft_notional_limit: Decimal | None = Field(default=None, gt=0)
+    hitl_webhook_url: str | None = None
+    hitl_approval_tokens: tuple[str, ...] = ()
     position_weight_overrides: dict[str, Decimal] = Field(default_factory=dict)
+
+    @field_validator("hitl_webhook_url")
+    @classmethod
+    def _valid_hitl_webhook(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return validate_webhook_url(value)
+
+    @field_validator("hitl_approval_tokens")
+    @classmethod
+    def _clean_hitl_tokens(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        cleaned = tuple(tok.strip() for tok in value if tok.strip())
+        if len(cleaned) != len(value):
+            raise ValueError("hitl_approval_tokens entries must be non-empty")
+        return cleaned
 
     @field_validator("position_weight_overrides")
     @classmethod

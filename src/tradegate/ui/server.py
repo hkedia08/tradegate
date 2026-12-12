@@ -56,6 +56,53 @@ def _build_frame_headers() -> tuple[str, str | None]:
     return f"{_CSP_BASE}; frame-ancestors 'self' {origins}", None
 
 
+_OG_IMAGE_SVG = (
+    b'<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">'
+    b"<defs>"
+    b'<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">'
+    b'<stop offset="0%" stop-color="#07080b"/>'
+    b'<stop offset="100%" stop-color="#111622"/>'
+    b"</linearGradient>"
+    b'<linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">'
+    b'<stop offset="0%" stop-color="#30d158"/>'
+    b'<stop offset="100%" stop-color="#64d2ff"/>'
+    b"</linearGradient>"
+    b"</defs>"
+    b'<rect width="1200" height="630" fill="url(#bg)"/>'
+    b'<rect x="52" y="52" width="1096" height="526" rx="28" fill="#12151d" '
+    b'stroke="#ffffff" stroke-opacity="0.12" stroke-width="1.5"/>'
+    b'<g transform="translate(104, 112)">'
+    b'<rect width="60" height="60" rx="16" fill="#1c212c" stroke="#ffffff" stroke-opacity="0.18"/>'
+    b'<path d="M30 13L15 19.5V31C15 40.5 21.1 48 30 50.8C38.9 48 45 40.5 45 31V19.5L30 13Z" '
+    b'fill="none" stroke="#f5f5f7" stroke-width="2.6" stroke-linejoin="round"/>'
+    b'<path d="M24 31.5L28.2 35.7L36.8 26.8" fill="none" stroke="#30d158" '
+    b'stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>'
+    b'<text x="80" y="30" fill="#f5f5f7" font-family="-apple-system,Segoe UI,sans-serif" '
+    b'font-size="28" font-weight="700" letter-spacing="2">TRADEGATE</text>'
+    b'<text x="80" y="54" fill="#8a8f9e" font-family="-apple-system,Segoe UI,sans-serif" '
+    b'font-size="16" font-weight="600" letter-spacing="2">'
+    b"THE CLOUDFLARE WAF FOR AI TRADING AGENTS</text>"
+    b"</g>"
+    b'<text x="104" y="270" fill="#f5f5f7" font-family="-apple-system,Segoe UI,sans-serif" '
+    b'font-size="56" font-weight="700">1-Line MCP Safety Proxy</text>'
+    b'<text x="104" y="335" fill="url(#accent)" font-family="-apple-system,Segoe UI,sans-serif" '
+    b'font-size="52" font-weight="700">&amp; Chaos Agent Arena</text>'
+    b'<text x="104" y="405" fill="#b4b7c2" font-family="-apple-system,Segoe UI,sans-serif" font-size="24">'
+    b"Alpaca  &#183;  Zerodha Kite  &#183;  IBKR  &#183;  Hyperliquid  &#183;  Coinbase</text>"
+    b'<g transform="translate(104, 456)" font-family="ui-monospace,Consolas,monospace" font-size="18">'
+    b'<rect width="236" height="48" rx="24" fill="#30d158" fill-opacity="0.14" '
+    b'stroke="#30d158" stroke-opacity="0.45"/>'
+    b'<text x="24" y="30" fill="#30d158" font-weight="700">&lt;1ms Risk Gates</text>'
+    b'<rect x="256" width="268" height="48" rx="24" fill="#0a84ff" fill-opacity="0.16" '
+    b'stroke="#0a84ff" stroke-opacity="0.45"/>'
+    b'<text x="280" y="30" fill="#64d2ff" font-weight="700">SHA-256 Audit Chain</text>'
+    b'<rect x="544" width="260" height="48" rx="24" fill="#ff9f0a" fill-opacity="0.15" '
+    b'stroke="#ff9f0a" stroke-opacity="0.45"/>'
+    b'<text x="568" y="30" fill="#ff9f0a" font-weight="700">HITL Soft-Cap Gate</text>'
+    b"</g>"
+    b"</svg>"
+)
+
 _STATIC_ASSETS: dict[str, tuple[str, str]] = {
     "/assets/styles.css": ("styles.css", "text/css; charset=utf-8"),
     "/assets/app.js": ("app.js", "application/javascript; charset=utf-8"),
@@ -210,10 +257,19 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
             raise ValueError("JSON body must be an object")
         return parsed
 
+    def _health_payload(self) -> dict[str, Any]:
+        return {
+            **self.server.provider.health_info(),
+            **self.server.metrics.health_summary(),
+        }
+
     def do_HEAD(self) -> None:
         path = urlparse(self.path).path
         if path == "/healthz":
-            self._send_json(HTTPStatus.OK, self.server.provider.health_info(), send_body=False)
+            self._send_json(HTTPStatus.OK, self._health_payload(), send_body=False)
+            return
+        if path == "/og-image.svg":
+            self._send_bytes(HTTPStatus.OK, "image/svg+xml; charset=utf-8", _OG_IMAGE_SVG, send_body=False)
             return
         if path == "/api/metrics":
             snap = self.server.metrics.snapshot(health_info=self.server.provider.health_info())
@@ -227,7 +283,11 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = urlparse(self.path).path
         if path == "/healthz":
-            self._send_json(HTTPStatus.OK, self.server.provider.health_info())
+            self._send_json(HTTPStatus.OK, self._health_payload())
+            return
+
+        if path == "/og-image.svg":
+            self._send_bytes(HTTPStatus.OK, "image/svg+xml; charset=utf-8", _OG_IMAGE_SVG)
             return
 
         if path == "/api/metrics":
@@ -286,13 +346,15 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
             if route is not None:
                 metric_name, handler = route
                 result = handler(sess, payload)
-                self.server.metrics.record_action(metric_name)
+                is_blocked = metric_name == "custom_orders" and result.get("approved") is False
+                self.server.metrics.record_action(metric_name, blocked=is_blocked)
                 self._send_json(HTTPStatus.OK, result, set_cookie=cookie)
                 return
             if path.startswith("/api/scenario/"):
                 scenario_id = path.removeprefix("/api/scenario/").strip("/")
                 result = sess.run_scenario(scenario_id)
-                self.server.metrics.record_scenario(scenario_id)
+                is_blocked = result.get("approved") is False
+                self.server.metrics.record_scenario(scenario_id, blocked=is_blocked)
                 self._send_json(HTTPStatus.OK, result, set_cookie=cookie)
                 return
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"not found: {path}"}, set_cookie=cookie)

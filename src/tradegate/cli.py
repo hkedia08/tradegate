@@ -1,4 +1,4 @@
-"""Command-line interface for TradeGate (`verify-audit`, `demo`, `ui`, `mcp`)."""
+"""Command-line interface for TradeGate (`proxy`, `init`, `verify`, `doctor`, `demo`, `ui`, `mcp`)."""
 
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ from pathlib import Path
 from tradegate.demo import run_demo
 from tradegate.doctor import run_doctor, write_starter_config
 from tradegate.mcp_server import run_mcp_stdio
+from tradegate.presets import PRESET_NAMES, get_preset, write_preset_policy
+from tradegate.proxy import BROKER_PROFILE_NAMES, run_proxy_cli
 from tradegate.risk.audit import verify_audit_log
 from tradegate.ui import run_ui_server
 
@@ -73,7 +75,23 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
 
 
 def _cmd_init(args: argparse.Namespace) -> int:
-    target = Path(args.output)
+    if args.preset:
+        target = Path(args.output if args.output is not None else "policy.yaml")
+        try:
+            preset = get_preset(args.preset)
+            written = write_preset_policy(args.preset, target, force=args.force)
+        except (FileExistsError, ValueError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        print(f"Created TradeGate policy ({preset.name}): {written}")
+        print(f"Validate: tradegate doctor --config {written}")
+        print(
+            f"Proxy:    tradegate proxy --policy {written} "
+            f"--broker-profile {preset.broker_profile} -- <upstream-mcp>"
+        )
+        return 0
+
+    target = Path(args.output if args.output is not None else "tradegate.toml")
     try:
         written = write_starter_config(target, force=args.force)
     except FileExistsError as exc:
@@ -82,6 +100,31 @@ def _cmd_init(args: argparse.Namespace) -> int:
     print(f"Created starter TradeGate policy: {written}")
     print(f"Next: run `tradegate doctor --config {written}` to verify your setup.")
     return 0
+
+
+def _cmd_proxy(args: argparse.Namespace) -> int:
+    upstream_cmd = list(args.upstream_cmd or [])
+    if upstream_cmd and upstream_cmd[0] == "--":
+        upstream_cmd = upstream_cmd[1:]
+    if not upstream_cmd:
+        print(
+            "ERROR: upstream MCP server command is required after `--`, e.g.:\n"
+            "  tradegate proxy --policy policy.yaml --broker-profile alpaca -- uvx alpaca-mcp-server",
+            file=sys.stderr,
+        )
+        return 2
+    prices: dict[str, Decimal] = {}
+    if args.prices:
+        raw_prices = json.loads(args.prices)
+        prices = {str(k).upper(): Decimal(str(v)) for k, v in raw_prices.items()}
+    return run_proxy_cli(
+        policy_path=args.policy,
+        broker_profile=args.broker_profile,
+        upstream_cmd=upstream_cmd,
+        state_dir=args.state_dir,
+        initial_cash=Decimal(args.initial_cash) if args.initial_cash is not None else None,
+        prices=prices,
+    )
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
@@ -120,10 +163,35 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_verify = sub.add_parser("verify-audit", help="Verify SHA-256 hash-chain integrity of an audit.jsonl file.")
+    p_verify = sub.add_parser(
+        "verify",
+        aliases=["verify-audit"],
+        help="Verify SHA-256 hash-chain integrity and detect tampering in an audit.jsonl file.",
+    )
     p_verify.add_argument("path", help="Path to audit.jsonl")
     p_verify.add_argument("--json", action="store_true", help="Output verification result as JSON.")
     p_verify.set_defaults(func=_cmd_verify_audit)
+
+    p_proxy = sub.add_parser(
+        "proxy",
+        help="Run the universal 1-line MCP stdio safety proxy in front of any upstream broker MCP server.",
+    )
+    p_proxy.add_argument("--policy", help="Path to policy.yaml / tradegate.toml / JSON RiskConfig file.")
+    p_proxy.add_argument(
+        "--broker-profile",
+        choices=BROKER_PROFILE_NAMES,
+        default="generic",
+        help="Broker MCP tool schema profile (default: generic).",
+    )
+    p_proxy.add_argument("--state-dir", help="Optional fallback state directory when --policy is omitted.")
+    p_proxy.add_argument("--initial-cash", help="Shadow account equity/cash for sizing checks (default: 100000).")
+    p_proxy.add_argument("--prices", help='Optional JSON map of reference prices, e.g. \'{"AAPL":"200"}\'.')
+    p_proxy.add_argument(
+        "upstream_cmd",
+        nargs=argparse.REMAINDER,
+        help="Upstream broker MCP command preceded by `--`, e.g. `-- uvx alpaca-mcp-server`.",
+    )
+    p_proxy.set_defaults(func=_cmd_proxy)
 
     p_demo = sub.add_parser("demo", help="Run a reproducible local end-to-end firewall demonstration.")
     p_demo.add_argument("--keep-dir", help="Optional directory to retain generated SQLite, state, and audit files.")
@@ -141,12 +209,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_mcp.add_argument("--initial-cash", help="Initial cash for the local paper broker (default: 100000).")
     p_mcp.set_defaults(func=_cmd_mcp)
 
-    p_init = sub.add_parser("init", help="Create a starter tradegate.toml risk policy in the current directory.")
+    p_init = sub.add_parser(
+        "init",
+        help="Create a declarative policy.yaml preset or starter tradegate.toml risk policy.",
+    )
+    p_init.add_argument(
+        "--preset",
+        choices=PRESET_NAMES,
+        help="Curated YAML policy preset pack (defaults output to policy.yaml).",
+    )
     p_init.add_argument(
         "-o",
         "--output",
-        default="tradegate.toml",
-        help="Destination path for the starter policy file (default: tradegate.toml).",
+        default=None,
+        help="Destination path (defaults to policy.yaml with --preset, else tradegate.toml).",
     )
     p_init.add_argument("--force", action="store_true", help="Overwrite an existing policy file.")
     p_init.set_defaults(func=_cmd_init)

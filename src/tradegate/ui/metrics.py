@@ -22,6 +22,7 @@ class MetricsCollector:
         self._last_activity_utc: str | None = None
         self._sessions_created = 0
         self._page_views = 0
+        self._attacks_blocked = 0
         self._scenarios: dict[str, int] = {}
         self._actions: dict[str, int] = {
             "custom_orders": 0,
@@ -44,22 +45,36 @@ class MetricsCollector:
             self._page_views += 1
             self._last_activity_utc = _utc_now_iso()
 
-    def record_scenario(self, scenario_id: str) -> None:
+    def record_scenario(self, scenario_id: str, *, blocked: bool = False) -> None:
         with self._lock:
             self._scenarios[scenario_id] = self._scenarios.get(scenario_id, 0) + 1
+            if blocked:
+                self._attacks_blocked += 1
             self._last_activity_utc = _utc_now_iso()
 
-    def record_action(self, action_name: str) -> None:
+    def record_action(self, action_name: str, *, blocked: bool = False) -> None:
         with self._lock:
             if action_name in self._actions:
                 self._actions[action_name] += 1
-                self._last_activity_utc = _utc_now_iso()
+            if blocked:
+                self._attacks_blocked += 1
+            self._last_activity_utc = _utc_now_iso()
+
+    def health_summary(self) -> dict[str, Any]:
+        """Lightweight cookieless aggregate counters exposed on `/healthz` (never counts probes)."""
+        with self._lock:
+            return {
+                "demo_runs": sum(self._scenarios.values()),
+                "attacks_blocked": self._attacks_blocked,
+                "uptime_seconds": int(time.monotonic() - self._started_monotonic),
+            }
 
     def snapshot(self, *, health_info: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             scenarios_copy = dict(sorted(self._scenarios.items()))
             actions_payload: dict[str, Any] = {
                 "scenarios_total": sum(scenarios_copy.values()),
+                "attacks_blocked": self._attacks_blocked,
                 "scenarios": scenarios_copy,
                 **self._actions,
             }

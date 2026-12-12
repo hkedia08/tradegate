@@ -594,3 +594,69 @@ def test_cli_ui_argument_parsing() -> None:
     assert args.max_sessions == 32
     assert args.session_ttl == 900
     assert args.no_browser is True
+
+
+def test_ui_chaos_agent_arena_og_image_and_healthz_metrics(ui_server: tuple[str, Path]) -> None:
+    base_url, _ = ui_server
+
+    # 1. OpenGraph SVG social preview card served cleanly on GET and HEAD
+    status, svg, hdrs = _http_request_full(base_url, "GET", "/og-image.svg")
+    assert status == 200
+    assert "image/svg+xml" in hdrs.get("content-type", "")
+    assert "TRADEGATE" in svg
+    assert "Chaos Agent Arena" in svg
+
+    head_req = urllib.request.Request(f"{base_url}/og-image.svg", method="HEAD")  # noqa: S310
+    with urllib.request.urlopen(head_req, timeout=10) as head_resp:  # noqa: S310
+        assert head_resp.status == 200
+        assert head_resp.read() == b""
+
+    # 2. Index HTML includes og:image, theme toggle, and Chaos Arena hero controls
+    status, html = _http_request(base_url, "GET", "/")
+    assert status == 200
+    assert 'property="og:image" content="/og-image.svg"' in html
+    assert 'id="runChaosAllBtn"' in html
+    assert 'id="themeToggleBtn"' in html
+
+    # 3. Enriched /api/mcp-config supplies 5 clients, 5 brokers, and 4 YAML presets
+    status, mcp = _http_request(base_url, "GET", "/api/mcp-config")
+    assert status == 200
+    assert len(mcp["clients"]) == 5
+    assert len(mcp["brokers"]) == 5
+    assert len(mcp["presets"]) == 4
+
+    # 4. Run all 6 Chaos Agent Arena attacks
+    expected = {
+        "chaos_fat_finger": ("BLOCKED", "ORDER_NOTIONAL_CAP"),
+        "chaos_retry_storm": ("BLOCKED", "DUPLICATE_ORDER"),
+        "chaos_after_hours": ("BLOCKED", "MARKET_HOURS_CLOSED"),
+        "chaos_revenge_drawdown": ("BLOCKED", "DAILY_LOSS_LIMIT"),
+        "chaos_meme_injection": ("BLOCKED", "UNPRICED_SYMBOL"),
+        "chaos_hitl_escalation": ("REQUIRE_HUMAN_APPROVAL", "REQUIRE_HUMAN_APPROVAL"),
+    }
+    for attack_id, (verdict, gate_code) in expected.items():
+        status, res = _http_request(base_url, "POST", f"/api/scenario/{attack_id}", {})
+        assert status == 200
+        assert res["verdict"] == verdict
+        assert res["approved"] is False
+        assert gate_code in res["gate_codes"]
+        assert res["audit_hash"]
+        assert res["eval_latency_ms"] >= 0
+        if attack_id == "chaos_retry_storm":
+            assert res["retry_summary"]["total_attempts"] == 5
+            assert res["retry_summary"]["executed"] == 1
+            assert res["retry_summary"]["suppressed"] == 4
+        if attack_id == "chaos_hitl_escalation":
+            assert res["requires_human_approval"] is True
+            assert res["approval_token"].startswith("hitl-")
+
+    # 5. /healthz exposes cookieless demo_runs & attacks_blocked without incrementing on probes
+    status, h1, hdrs1 = _http_request_full(base_url, "GET", "/healthz")
+    assert status == 200
+    assert "set-cookie" not in hdrs1
+    assert h1["demo_runs"] == 6
+    assert h1["attacks_blocked"] == 6
+    status, h2, _ = _http_request_full(base_url, "GET", "/healthz")
+    assert status == 200
+    assert h2["demo_runs"] == 6
+    assert h2["attacks_blocked"] == 6

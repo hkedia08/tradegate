@@ -67,6 +67,114 @@ def _format_payload(url: str, *, event: str, title: str, details: dict[str, Any]
     }
 
 
+def format_hitl_payload(
+    url: str,
+    *,
+    client_order_id: str,
+    symbol: str,
+    side: str,
+    quantity: Any,
+    notional: str,
+    soft_limit: str,
+    approval_token: str,
+    audit_hash: str | None = None,
+    broker_profile: str | None = None,
+) -> dict[str, Any]:
+    """Format a platform-native Slack, Discord, Telegram, or JSON HITL approval request payload."""
+    host = (urlparse(url).hostname or "").lower()
+    short_hash = (audit_hash or "")[:16]
+    profile_line = f" ({broker_profile})" if broker_profile else ""
+    summary = (
+        f"[TradeGate HITL] Approval required{profile_line}: {side} {quantity} {symbol} "
+        f"(notional {notional} > soft cap {soft_limit})\n"
+        f"- client_order_id: {client_order_id}\n"
+        f"- approval_token: {approval_token}\n"
+        f"- audit_hash: {short_hash or 'pending'}"
+    )
+
+    if "hooks.slack.com" in host:
+        return {
+            "text": summary,
+            "blocks": [
+                {
+                    "type": "header",
+                    "text": {"type": "plain_text", "text": "TradeGate — Human Approval Required"},
+                },
+                {
+                    "type": "section",
+                    "fields": [
+                        {"type": "mrkdwn", "text": f"*Order:*\n`{side} {quantity} {symbol}`"},
+                        {"type": "mrkdwn", "text": f"*Notional / Soft Cap:*\n`{notional}` / `{soft_limit}`"},
+                        {"type": "mrkdwn", "text": f"*Approval Token:*\n`{approval_token}`"},
+                        {"type": "mrkdwn", "text": f"*Audit Hash:*\n`{short_hash or 'pending'}`"},
+                    ],
+                },
+                {
+                    "type": "context",
+                    "elements": [
+                        {
+                            "type": "mrkdwn",
+                            "text": f"Order `{client_order_id}` paused by soft-cap policy{profile_line}. "
+                            f"Approve token `{approval_token}` to release.",
+                        }
+                    ],
+                },
+            ],
+        }
+
+    if "discord.com" in host or "discordapp.com" in host:
+        return {
+            "content": summary,
+            "embeds": [
+                {
+                    "title": f"TradeGate HITL Approval Required{profile_line}",
+                    "description": f"Order `{client_order_id}` exceeds soft notional limit `{soft_limit}`.",
+                    "color": 16750848,
+                    "fields": [
+                        {"name": "Order", "value": f"`{side} {quantity} {symbol}`", "inline": True},
+                        {"name": "Notional", "value": f"`{notional}`", "inline": True},
+                        {"name": "Approval Token", "value": f"`{approval_token}`", "inline": False},
+                        {"name": "Audit Hash", "value": f"`{short_hash or 'pending'}`", "inline": True},
+                    ],
+                }
+            ],
+        }
+
+    if "api.telegram.org" in host:
+        chat_id = os.environ.get("TRADEGATE_TELEGRAM_CHAT_ID", "").strip()
+        tg_text = (
+            f"*TradeGate HITL Approval Required*{profile_line}\n"
+            f"Order: `{side} {quantity} {symbol}`\n"
+            f"Notional: `{notional}` (soft cap `{soft_limit}`)\n"
+            f"Order ID: `{client_order_id}`\n"
+            f"Token: `{approval_token}`\n"
+            f"Audit: `{short_hash or 'pending'}`"
+        )
+        payload: dict[str, Any] = {"text": tg_text, "parse_mode": "Markdown"}
+        if chat_id:
+            payload["chat_id"] = chat_id
+        return payload
+
+    return {
+        "source": "tradegate",
+        "event": "hitl_approval_required",
+        "title": f"Human Approval Required: {side} {quantity} {symbol}",
+        "timestamp": datetime.now(UTC).isoformat(),
+        "approval_token": approval_token,
+        "details": {
+            "client_order_id": client_order_id,
+            "symbol": symbol,
+            "side": side,
+            "quantity": quantity,
+            "notional": notional,
+            "soft_notional_limit": soft_limit,
+            "broker_profile": broker_profile,
+            "audit_hash": short_hash,
+        },
+        "text": summary,
+    }
+
+
 @dataclass(frozen=True)
 class AlertDelivery:
     """Outcome of a single webhook alert dispatch attempt."""
@@ -101,13 +209,12 @@ class WebhookAlertNotifier:
             return None
         return cls(url)
 
-    def send(self, *, event: str, title: str, details: dict[str, Any]) -> AlertDelivery:
-        """Send a JSON webhook payload; catches transport errors so risk execution never breaks."""
-        body = json.dumps(_format_payload(self.webhook_url, event=event, title=title, details=details)).encode("utf-8")
+    def _post_payload(self, *, event: str, payload: dict[str, Any]) -> AlertDelivery:
+        body = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(  # noqa: S310 - scheme validated in validate_webhook_url
             self.webhook_url,
             data=body,
-            headers={"Content-Type": "application/json", "User-Agent": "TradeGate-Firewall/0.1"},
+            headers={"Content-Type": "application/json", "User-Agent": "TradeGate-Firewall/0.2"},
             method="POST",
         )
         try:
@@ -121,6 +228,11 @@ class WebhookAlertNotifier:
         except Exception as exc:
             log.warning("TradeGate webhook failed for %s: %s", event, exc)
             return AlertDelivery(sent=False, error=f"{type(exc).__name__}: {exc}")
+
+    def send(self, *, event: str, title: str, details: dict[str, Any]) -> AlertDelivery:
+        """Send a JSON webhook payload; catches transport errors so risk execution never breaks."""
+        payload = _format_payload(self.webhook_url, event=event, title=title, details=details)
+        return self._post_payload(event=event, payload=payload)
 
     def notify_kill_switch(self, *, reason: str, actor: str, audit_hash: str | None = None) -> AlertDelivery:
         return self.send(
@@ -150,3 +262,31 @@ class WebhookAlertNotifier:
                 "audit_hash": (audit_hash or "")[:16],
             },
         )
+
+    def notify_hitl_approval(
+        self,
+        *,
+        client_order_id: str,
+        symbol: str,
+        side: str,
+        quantity: Any,
+        notional: str,
+        soft_limit: str,
+        approval_token: str,
+        audit_hash: str | None = None,
+        broker_profile: str | None = None,
+    ) -> AlertDelivery:
+        """Dispatch a Slack/Discord/Telegram/JSON human-in-the-loop approval request."""
+        payload = format_hitl_payload(
+            self.webhook_url,
+            client_order_id=client_order_id,
+            symbol=symbol,
+            side=side,
+            quantity=quantity,
+            notional=notional,
+            soft_limit=soft_limit,
+            approval_token=approval_token,
+            audit_hash=audit_hash,
+            broker_profile=broker_profile,
+        )
+        return self._post_payload(event="hitl_approval_required", payload=payload)

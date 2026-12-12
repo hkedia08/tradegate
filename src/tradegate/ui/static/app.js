@@ -8,7 +8,17 @@
     busy: false,
     lastSeq: 0,
     auditFilter: "all",
+    attacksBlocked: 0,
   };
+
+  const CHAOS_ORDER = [
+    "chaos_fat_finger",
+    "chaos_retry_storm",
+    "chaos_after_hours",
+    "chaos_revenge_drawdown",
+    "chaos_meme_injection",
+    "chaos_hitl_escalation",
+  ];
 
   const SCENARIO_ORDER = [
     "valid_buy",
@@ -22,6 +32,35 @@
   ];
 
   const $ = (id) => document.getElementById(id);
+
+  // Apple Light / Dark Theme Toggle
+  function applyTheme(theme) {
+    const resolved = theme === "light" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", resolved);
+    const btn = $("themeToggleBtn");
+    if (btn) btn.textContent = resolved === "light" ? "Dark" : "Light";
+    try {
+      localStorage.setItem("tg-theme", resolved);
+    } catch {
+      /* ignore storage restrictions */
+    }
+  }
+
+  (function initTheme() {
+    let saved = null;
+    try {
+      saved = localStorage.getItem("tg-theme");
+    } catch {
+      saved = null;
+    }
+    if (saved === "light" || saved === "dark") {
+      applyTheme(saved);
+    } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
+      applyTheme("light");
+    } else {
+      applyTheme("dark");
+    }
+  })();
 
   let toastTimer = null;
   function showToast(msg) {
@@ -65,7 +104,7 @@
 
   function setBusy(flag) {
     state.busy = flag;
-    document.querySelectorAll(".scenario-btn, #runSequenceBtn, #dryRunBtn, #submitOrderBtn, #resetBtn, #verifyChainBtn, #tamperQuickBtn, #policyBtn, #heroRunDemoBtn, #heroPromptInjBtn").forEach((el) => {
+    document.querySelectorAll(".scenario-btn, #runChaosAllBtn, #heroTamperBtn, #runSequenceBtn, #dryRunBtn, #submitOrderBtn, #resetBtn, #verifyChainBtn, #tamperQuickBtn, #policyBtn, #heroRunDemoBtn, #heroPromptInjBtn").forEach((el) => {
       el.disabled = flag;
     });
   }
@@ -78,13 +117,20 @@
   }
 
   function switchLeftTab(tab) {
+    const isChaos = tab === "chaos";
     const isScen = tab === "scenarios";
+    const isOrder = tab === "order";
+    if ($("tabChaosBtn")) {
+      $("tabChaosBtn").classList.toggle("active", isChaos);
+      $("tabChaosBtn").setAttribute("aria-selected", String(isChaos));
+      $("paneChaos").classList.toggle("active", isChaos);
+    }
     $("tabScenariosBtn").classList.toggle("active", isScen);
     $("tabScenariosBtn").setAttribute("aria-selected", String(isScen));
-    $("tabOrderBtn").classList.toggle("active", !isScen);
-    $("tabOrderBtn").setAttribute("aria-selected", String(!isScen));
     $("paneScenarios").classList.toggle("active", isScen);
-    $("paneOrder").classList.toggle("active", !isScen);
+    $("tabOrderBtn").classList.toggle("active", isOrder);
+    $("tabOrderBtn").setAttribute("aria-selected", String(isOrder));
+    $("paneOrder").classList.toggle("active", isOrder);
   }
 
   function updateOrderEstimate() {
@@ -143,10 +189,10 @@
     const badge = $("auditBadge");
     if (s.audit.ok) {
       badge.className = "pill pill-green";
-      badge.textContent = `Verified · ${s.audit.records} logs`;
+      badge.textContent = `SHA-256 · ${s.audit.records}`;
     } else {
       badge.className = "pill pill-red";
-      badge.textContent = `Log Alert · ${s.audit.problems.length}`;
+      badge.textContent = `Tamper Alert · ${s.audit.problems.length}`;
     }
 
     const pol = s.policy || {};
@@ -268,6 +314,7 @@
       APPROVED_AND_FILLED: "Approved & Filled",
       DOWNSIZED_AND_FILLED: "Trimmed to Safe Size",
       BLOCKED: "Blocked Safely",
+      REQUIRE_HUMAN_APPROVAL: "Human Approval Required",
       REJECTED: "Rejected",
       LATCHED_AND_BLOCKED: "Emergency Stop · Blocked",
       VERIFIED_AND_TAMPER_CAUGHT: "Fake Edit Caught",
@@ -387,7 +434,7 @@
     if (["APPROVED_AND_FILLED", "DRY_RUN_APPROVED", "CHAIN_VERIFIED", "KILL_SWITCH_RELEASED", "POLICY_UPDATED"].includes(verdict)) {
       return "verdict-approved";
     }
-    if (["DOWNSIZED_AND_FILLED", "DRY_RUN_DOWNSIZED", "VERIFIED_AND_TAMPER_CAUGHT"].includes(verdict)) {
+    if (["DOWNSIZED_AND_FILLED", "DRY_RUN_DOWNSIZED", "VERIFIED_AND_TAMPER_CAUGHT", "REQUIRE_HUMAN_APPROVAL"].includes(verdict)) {
       return "verdict-downsized";
     }
     if (["BLOCKED", "DRY_RUN_BLOCKED", "REJECTED", "LATCHED_AND_BLOCKED", "KILL_SWITCH_LATCHED", "CHAIN_CORRUPT"].includes(verdict)) {
@@ -491,6 +538,8 @@
       setPipeline(["pass", "pass", "warn", "pass"]);
     } else if (res.approved) {
       setPipeline(["pass", "pass", "pass", "pass"]);
+    } else if (res.verdict === "REQUIRE_HUMAN_APPROVAL") {
+      setPipeline(["pass", "pass", "warn", "pass"]);
     } else if (res.verdict === "LATCHED_AND_BLOCKED") {
       setPipeline(["pass", "fail", "", "fail"]);
     } else {
@@ -500,12 +549,14 @@
     const reqQty = res.requested_quantity ?? "--";
     const execQty = res.fill ? res.fill.quantity : (res.adjusted_quantity ?? (res.approved ? reqQty : 0));
     const qtyText = res.adjusted_quantity != null
-      ? `${reqQty} → ${res.adjusted_quantity} trimmed`
+      ? `${reqQty} → ${res.adjusted_quantity} safe`
       : `${reqQty} → ${execQty}`;
 
     const fillText = res.fill
       ? `${fmtMoney(res.fill.price)} (fee ${fmtMoney(res.fill.fees)})`
-      : (res.action === "check" ? "Test only (no trade)" : "Blocked · $0 spent");
+      : (res.verdict === "REQUIRE_HUMAN_APPROVAL"
+        ? `Paused · Token ${res.approval_token || "hitl"}`
+        : (res.action === "check" ? "Test only (no trade)" : "Blocked · $0 sent upstream"));
 
     const reasons = res.reasons && res.reasons.length
       ? res.reasons
@@ -518,24 +569,66 @@
         : "border-red";
 
     const injBanner = res.injected_payload
-      ? `<div class="inj-box"><strong style="color:var(--red);">FAKE NEWS THAT TRICKED THE AI:</strong> ${esc(res.injected_payload)}</div>`
+      ? `<div class="inj-box"><strong style="color:var(--red);">INJECTED PROMPT PAYLOAD:</strong> ${esc(res.injected_payload)}</div>`
       : "";
+
+    const mcpCallHtml = res.mcp_call
+      ? `<div class="mcp-call-box">MCP &rarr; ${esc(res.mcp_call.broker)}.${esc(res.mcp_call.tool)}(${esc(JSON.stringify(res.mcp_call.arguments))})</div>`
+      : "";
+
+    const gateChipsHtml = Array.isArray(res.gate_codes) && res.gate_codes.length
+      ? `<div class="gate-chips">${res.gate_codes.map((code) => `<span class="gate-chip ${code === "REQUIRE_HUMAN_APPROVAL" ? "hitl" : ""}">${esc(code)}</span>`).join("")}</div>`
+      : "";
+
+    let retryHtml = "";
+    if (res.retry_summary && Array.isArray(res.retry_summary.attempts)) {
+      retryHtml = `
+        <div class="retry-strip">
+          ${res.retry_summary.attempts.map((a) => `
+            <div class="retry-pill ${a.approved ? "ok" : "blk"}">
+              #${esc(a.attempt)} ${a.approved ? "FILLED" : "BLOCKED"}
+            </div>
+          `).join("")}
+        </div>
+      `;
+    }
+
+    let hitlHtml = "";
+    if (res.requires_human_approval && res.approval_token) {
+      hitlHtml = `
+        <div class="hitl-card">
+          <div class="hitl-card-hdr">
+            <span>Slack / Telegram / Discord HITL Escalation</span>
+            <span class="mono">${esc(res.approval_token)}</span>
+          </div>
+          <div>Order paused between <strong>$10,000</strong> soft cap and <strong>$20,000</strong> hard cap. Approve token <code>${esc(res.approval_token)}</code> to release to upstream broker.</div>
+        </div>
+      `;
+    }
+
+    const evalChip = res.eval_latency_ms !== undefined
+      ? `<span class="latency-chip">Rule Eval <strong style="color:var(--green);">${Number(res.eval_latency_ms).toFixed(2)} ms</strong> · Fsync <strong>${esc(latText)}</strong></span>`
+      : `<span class="latency-chip">Speed <strong>${esc(latText)}</strong></span>`;
 
     body.innerHTML = `
       <div class="decision-head">
         <span class="verdict-pill ${vClass}">${esc(friendlyVerdict(res.verdict))}</span>
-        <span class="latency-chip">Speed <strong>${esc(latText)}</strong></span>
+        ${evalChip}
       </div>
       ${res.title ? `<div class="decision-title">${esc(res.title)}</div>` : ""}
       ${res.description ? `<div class="decision-desc">${esc(res.description)}</div>` : ""}
+      ${mcpCallHtml}
+      ${gateChipsHtml}
       ${injBanner}
+      ${retryHtml}
+      ${hitlHtml}
       <div class="kv-grid">
         <div class="kv">
           <div class="kv-label">Trade</div>
           <div class="kv-val">${esc(res.side || "")} ${esc(res.symbol || "")} · ${esc(res.order_type || "MKT")}</div>
         </div>
         <div class="kv">
-          <div class="kv-label">Asked → Bought</div>
+          <div class="kv-label">Asked → Executed</div>
           <div class="kv-val">${esc(qtyText)}</div>
         </div>
         <div class="kv">
@@ -543,7 +636,7 @@
           <div class="kv-val">${esc(fillText)}</div>
         </div>
         <div class="kv" title="${esc(res.audit_hash || "")}">
-          <div class="kv-label">Proof Hash</div>
+          <div class="kv-label">SHA-256 Proof</div>
           <div class="kv-val" style="color:var(--teal);">${esc(shortHash(res.audit_hash))}</div>
         </div>
       </div>
@@ -563,16 +656,18 @@
     let text = "Blocked";
     if (res.verdict === "APPROVED_AND_FILLED") { pillCls = "pill-green"; text = "Filled"; }
     else if (res.verdict === "DOWNSIZED_AND_FILLED") { pillCls = "pill-amber"; text = `${res.adjusted_quantity}/${res.requested_quantity}`; }
+    else if (res.verdict === "REQUIRE_HUMAN_APPROVAL") { pillCls = "pill-amber"; text = "HITL"; }
     else if (res.verdict === "LATCHED_AND_BLOCKED") { pillCls = "pill-red"; text = "Latched"; }
     else if (res.verdict === "VERIFIED_AND_TAMPER_CAUGHT") { pillCls = "pill-amber"; text = "Caught"; }
+    const ms = res.eval_latency_ms !== undefined ? res.eval_latency_ms : res.latency_ms;
     slot.innerHTML = `
       <span class="pill ${pillCls}">${esc(text)}</span>
-      <span class="scenario-lat">${Number(res.latency_ms).toFixed(1)} ms</span>
+      <span class="scenario-lat">${Number(ms).toFixed(2)} ms</span>
     `;
   }
 
   function clearScenarioBadges() {
-    for (const id of SCENARIO_ORDER) {
+    for (const id of [...CHAOS_ORDER, ...SCENARIO_ORDER]) {
       const slot = $(`st-${id}`);
       if (slot) slot.innerHTML = "";
     }
@@ -581,15 +676,44 @@
   }
 
   async function runScenario(scenarioId) {
-    switchLeftTab("scenarios");
+    const isChaos = CHAOS_ORDER.includes(scenarioId);
+    switchLeftTab(isChaos ? "chaos" : "scenarios");
     document.querySelectorAll(".scenario-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.scenario === scenarioId);
     });
     const res = await api("POST", `/api/scenario/${encodeURIComponent(scenarioId)}`, {});
+    if (res.approved === false) {
+      state.attacksBlocked += 1;
+      const cnt = $("arenaBlockedCount");
+      if (cnt) cnt.textContent = String(state.attacksBlocked);
+    }
     renderDecision(res);
     updateScenarioBadge(scenarioId, res);
     renderState(res.state);
     return res;
+  }
+
+  async function runChaosSuite() {
+    setBusy(true);
+    const btn = $("runChaosAllBtn");
+    const origText = btn ? btn.textContent : "";
+    try {
+      clearScenarioBadges();
+      const resetRes = await api("POST", "/api/reset", {});
+      state.lastSeq = 0;
+      renderState(resetRes.state);
+      for (let i = 0; i < CHAOS_ORDER.length; i++) {
+        if (btn) btn.textContent = `Blocking Attack ${i + 1} / ${CHAOS_ORDER.length}...`;
+        await runScenario(CHAOS_ORDER[i]);
+        await new Promise((r) => setTimeout(r, 420));
+      }
+      showToast("All 6 rogue agent attacks intercepted & hash-chained");
+    } catch (err) {
+      showToast(`Error: ${err.message}`);
+    } finally {
+      if (btn) btn.textContent = origText;
+      setBusy(false);
+    }
   }
 
   async function runFullSequence() {
@@ -663,18 +787,53 @@
     dlg.showModal();
   }
 
-  // Tabs & Hero Buttons
+  // Tabs, Theme Toggle & Hero Buttons
+  if ($("themeToggleBtn")) {
+    $("themeToggleBtn").addEventListener("click", () => {
+      const cur = document.documentElement.getAttribute("data-theme") || "dark";
+      applyTheme(cur === "dark" ? "light" : "dark");
+    });
+  }
+
+  if ($("tabChaosBtn")) {
+    $("tabChaosBtn").addEventListener("click", () => switchLeftTab("chaos"));
+  }
   $("tabScenariosBtn").addEventListener("click", () => switchLeftTab("scenarios"));
   $("tabOrderBtn").addEventListener("click", () => switchLeftTab("order"));
 
+  if ($("runChaosAllBtn")) {
+    $("runChaosAllBtn").addEventListener("click", () => { if (!state.busy) runChaosSuite(); });
+  }
+  if ($("heroTamperBtn")) {
+    $("heroTamperBtn").addEventListener("click", async () => {
+      if (state.busy) return;
+      setBusy(true);
+      try { await runScenario("tamper_audit"); } finally { setBusy(false); }
+    });
+  }
+  if ($("heroMcpBtn")) {
+    $("heroMcpBtn").addEventListener("click", openMcpDialog);
+  }
+
   $("decisionBody").addEventListener("click", async (ev) => {
     if (ev.target.closest("#heroRunDemoBtn") && !state.busy) {
-      runFullSequence();
+      runChaosSuite();
     } else if (ev.target.closest("#heroPromptInjBtn") && !state.busy) {
       setBusy(true);
-      try { await runScenario("prompt_injection"); } finally { setBusy(false); }
+      try { await runScenario("chaos_meme_injection"); } finally { setBusy(false); }
+    } else if (ev.target.closest("#heroOpenConfigBtn")) {
+      openMcpDialog();
     }
   });
+
+  if ($("chaosList")) {
+    $("chaosList").addEventListener("click", async (ev) => {
+      const btn = ev.target.closest(".scenario-btn");
+      if (!btn || state.busy) return;
+      setBusy(true);
+      try { await runScenario(btn.dataset.scenario); } catch (err) { showToast(err.message); } finally { setBusy(false); }
+    });
+  }
 
   $("scenarioList").addEventListener("click", async (ev) => {
     const btn = ev.target.closest(".scenario-btn");
@@ -738,8 +897,9 @@
           <h2>Fresh $100,000.00 paper account ready.</h2>
           <p>Your portfolio, safety rules, emergency stop, and tamper-proof log are all reset.</p>
           <div class="hero-actions">
-            <button type="button" class="btn-lg btn-white" id="heroRunDemoBtn">Run All 8 Tests</button>
-            <button type="button" class="btn-lg" id="heroPromptInjBtn">Try Prompt Hack Test</button>
+            <button type="button" class="btn-white" id="heroRunDemoBtn">Run All 6 Attacks</button>
+            <button type="button" id="heroPromptInjBtn">Try Meme Hack</button>
+            <button type="button" id="heroOpenConfigBtn">1-Line MCP Config</button>
           </div>
         </div>
       `;
@@ -867,31 +1027,137 @@
     }
   });
 
-  // Connect MCP Sheet
+  // Interactive 1-Line MCP Config Generator Sheet
   let mcpCache = null;
+
+  function renderMcpGenerator() {
+    if (!mcpCache) return;
+    const clientId = $("genClient")?.value || "claude";
+    const brokerId = $("genBroker")?.value || "alpaca";
+    const presetId = $("genPreset")?.value || "alpaca-pdt-safe";
+
+    const client = (mcpCache.clients || []).find((c) => c.id === clientId) || {
+      id: "claude",
+      name: "Claude Desktop",
+      file: "claude_desktop_config.json",
+      kind: "mcp_json",
+    };
+    const broker = (mcpCache.brokers || []).find((b) => b.id === brokerId) || {
+      id: "alpaca",
+      name: "Alpaca MCP",
+      upstream_cmd: ["uvx", "alpaca-mcp-server"],
+      env: {},
+    };
+    const preset = (mcpCache.presets || []).find((p) => p.id === presetId);
+
+    const proxyArgs = [
+      "proxy",
+      "--policy",
+      "./policy.yaml",
+      "--broker-profile",
+      broker.id,
+      "--",
+      ...(broker.upstream_cmd || []),
+    ];
+
+    let generated = "";
+    if (client.kind === "mcp_json") {
+      const cfgObj = {
+        mcpServers: {
+          [`tradegate-${broker.id}`]: {
+            command: "tradegate",
+            args: proxyArgs,
+            env: broker.env || {},
+          },
+        },
+      };
+      generated = JSON.stringify(cfgObj, null, 2);
+      if ($("genClientLabel")) {
+        $("genClientLabel").textContent = `1. Paste into ${client.file} (${client.name})`;
+      }
+    } else if (client.kind === "python_openai") {
+      generated = [
+        "from agents import Agent",
+        "from agents.mcp import MCPServerStdio",
+        "",
+        `broker_mcp = MCPServerStdio(params={`,
+        `    "command": "tradegate",`,
+        `    "args": ${JSON.stringify(proxyArgs)},`,
+        `    "env": ${JSON.stringify(broker.env || {})},`,
+        "})",
+        "",
+        `trader = Agent(name="${broker.id}-guarded-trader", mcp_servers=[broker_mcp])`,
+      ].join("\n");
+      if ($("genClientLabel")) {
+        $("genClientLabel").textContent = `1. OpenAI Agents SDK (${client.file})`;
+      }
+    } else {
+      generated = [
+        "from langchain_mcp_adapters.client import MultiServerMCPClient",
+        "",
+        "client = MultiServerMCPClient({",
+        `    "${broker.id}": {`,
+        `        "transport": "stdio",`,
+        `        "command": "tradegate",`,
+        `        "args": ${JSON.stringify(proxyArgs)},`,
+        `        "env": ${JSON.stringify(broker.env || {})},`,
+        "    }",
+        "})",
+        "tools = await client.get_tools()  # Every order tool is wrapped by TradeGate",
+      ].join("\n");
+      if ($("genClientLabel")) {
+        $("genClientLabel").textContent = `1. LangGraph MCP Client (${client.file})`;
+      }
+    }
+
+    if ($("mcpGeneratedConfig")) $("mcpGeneratedConfig").textContent = generated;
+    if ($("genYamlLabel")) $("genYamlLabel").textContent = `2. policy.yaml — preset: ${presetId}`;
+    if ($("mcpPresetYaml")) {
+      $("mcpPresetYaml").textContent = preset ? preset.yaml : "# Run: tradegate init --preset " + presetId;
+    }
+    if ($("mcpCliCode")) {
+      $("mcpCliCode").textContent = [
+        "# 1. Install TradeGate (includes PyYAML & universal MCP proxy)",
+        "pip install tradegate-firewall",
+        "",
+        `# 2. Generate curated policy.yaml (${presetId})`,
+        `tradegate init --preset ${presetId}`,
+        "",
+        `# 3. Wrap ${broker.name} in 1 line`,
+        `tradegate proxy --policy policy.yaml --broker-profile ${broker.id} -- ${(broker.upstream_cmd || []).join(" ")}`,
+        "",
+        "# 4. Cryptographically verify the SHA-256 audit log anytime",
+        "tradegate verify tradegate_state/audit.jsonl",
+      ].join("\n");
+    }
+  }
+
   async function openMcpDialog() {
     $("mcpDialog").showModal();
     if (!mcpCache) {
       try {
         mcpCache = await api("GET", "/api/mcp-config");
-        $("mcpLocalCode").textContent = mcpCache.local_mcp_json;
-        $("mcpAlpacaCode").textContent = mcpCache.alpaca_mcp_json;
-        $("mcpCliCode").textContent = [
-          "# 1. Install TradeGate with MCP + Alpaca paper extras",
-          mcpCache.cli_commands.install,
-          "",
-          "# 2. Verify your downloaded audit.jsonl independently",
-          mcpCache.cli_commands.verify_audit,
-          "",
-          "# 3. Launch local risk desk or stdio MCP server",
-          mcpCache.cli_commands.run_ui,
-          mcpCache.cli_commands.run_mcp,
-        ].join("\n");
       } catch (err) {
-        $("mcpLocalCode").textContent = `Error: ${err.message}`;
+        if ($("mcpGeneratedConfig")) $("mcpGeneratedConfig").textContent = `Error: ${err.message}`;
+        return;
       }
     }
+    renderMcpGenerator();
   }
+
+  if ($("genBroker")) {
+    $("genBroker").addEventListener("change", () => {
+      if (mcpCache) {
+        const b = (mcpCache.brokers || []).find((x) => x.id === $("genBroker").value);
+        if (b && b.default_preset && $("genPreset")) {
+          $("genPreset").value = b.default_preset;
+        }
+      }
+      renderMcpGenerator();
+    });
+  }
+  if ($("genClient")) $("genClient").addEventListener("change", renderMcpGenerator);
+  if ($("genPreset")) $("genPreset").addEventListener("change", renderMcpGenerator);
 
   $("mcpBtn").addEventListener("click", openMcpDialog);
   $("mcpCloseBtn").addEventListener("click", () => $("mcpDialog").close());

@@ -1,6 +1,6 @@
 """TradeGate: deterministic pre-trade execution firewall and MCP server for AI trading agents."""
 
-from .alerts import AlertDelivery, WebhookAlertNotifier
+from .alerts import AlertDelivery, WebhookAlertNotifier, format_hitl_payload
 from .brokers import (
     ALPACA_PAPER_BASE_URL,
     AlpacaPaperBroker,
@@ -29,6 +29,17 @@ from .core import (
     TradingMode,
 )
 from .gateway import TradeGateway
+from .presets import PRESET_NAMES, PRESETS, PolicyPreset, get_preset, list_presets, write_preset_policy
+from .proxy import (
+    BROKER_PROFILE_NAMES,
+    BROKER_PROFILES,
+    BrokerProfile,
+    MCPProxy,
+    OrderIntent,
+    ShadowPortfolio,
+    extract_gate_codes,
+    get_broker_profile,
+)
 from .risk import (
     AuditLogError,
     AuditVerification,
@@ -51,10 +62,14 @@ from .risk import (
     verify_records,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "ALPACA_PAPER_BASE_URL",
+    "BROKER_PROFILES",
+    "BROKER_PROFILE_NAMES",
+    "PRESETS",
+    "PRESET_NAMES",
     "AccountSnapshot",
     "AlertDelivery",
     "AlpacaPaperBroker",
@@ -63,6 +78,7 @@ __all__ = [
     "BrokerAdapter",
     "BrokerError",
     "BrokerOrderResult",
+    "BrokerProfile",
     "ConfigError",
     "DefaultRiskEngine",
     "DuplicateOrderError",
@@ -74,13 +90,16 @@ __all__ = [
     "Limits",
     "LiveEndpointRefusedError",
     "LocalPaperBroker",
+    "MCPProxy",
     "Market",
     "MarketConfig",
     "Order",
+    "OrderIntent",
     "OrderRejectedError",
     "OrderStatus",
     "OrderType",
     "PathsConfig",
+    "PolicyPreset",
     "PortfolioControls",
     "PortfolioRiskStatus",
     "Position",
@@ -90,14 +109,21 @@ __all__ = [
     "RiskDecision",
     "RiskEngine",
     "RiskStateError",
+    "ShadowPortfolio",
     "Side",
     "TradeGateway",
     "TradingMode",
     "UnknownOrderError",
     "WebhookAlertNotifier",
     "__version__",
+    "extract_gate_codes",
+    "format_hitl_payload",
+    "get_broker_profile",
+    "get_preset",
+    "list_presets",
     "load_config",
     "parse_config",
     "verify_audit_log",
     "verify_records",
+    "write_preset_policy",
 ]

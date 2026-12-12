@@ -4,13 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TRADEGATE — EXECUTION FIREWALL</title>
-<meta name="description" content="Deterministic pre-trade execution firewall, latching kill switch, and tamper-proof SHA-256 audit log for AI trading agents (paper & sandbox only).">
+<meta name="description" content="The Cloudflare WAF for AI Trading Agents — universal 1-line MCP safety proxy, <1ms deterministic pre-trade gates, HITL soft caps, and SHA-256 tamper-evident audit log.">
 <meta property="og:type" content="website">
-<meta property="og:title" content="TradeGate — Execution Firewall for AI Trading Agents">
-<meta property="og:description" content="17 fail-closed risk gates, monotone binary-search order trimming, disk-latched emergency stop, and tamper-proof SHA-256 audit log. Try 8 live attacks in 10 seconds.">
+<meta property="og:title" content="TradeGate — The Cloudflare WAF for AI Trading Agents">
+<meta property="og:description" content="1-line MCP safety proxy for Alpaca, Zerodha Kite, IBKR, Hyperliquid & Coinbase. Try 6 live Rogue Agent attacks in the Chaos Agent Arena in under 15 seconds.">
+<meta property="og:image" content="/og-image.svg">
+<meta property="og:image:type" content="image/svg+xml">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="TradeGate — Execution Firewall for AI Trading Agents">
-<meta name="twitter:description" content="Keep AI trading agents safe with deterministic pre-trade checks, auto-trimming, emergency stop, and SHA-256 audit logs.">
+<meta name="twitter:title" content="TradeGate — The Cloudflare WAF for AI Trading Agents">
+<meta name="twitter:description" content="Universal 1-line MCP safety proxy, declarative policy.yaml presets, HITL approval gate, and SHA-256 tamper-evident audit chain.">
+<meta name="twitter:image" content="/og-image.svg">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111318'/%3E%3Cpath d='M16 5L7 9v7c0 6 3.8 10.6 9 12 5.2-1.4 9-6 9-12V9l-9-4z' fill='none' stroke='%23f5f5f7' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M12 16.5l2.8 2.8L20.5 13' fill='none' stroke='%2330d158' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/assets/styles.css">
 </head>
@@ -43,33 +48,115 @@
     </div>
 
     <div class="topbar-right">
+      <button type="button" id="themeToggleBtn" title="Switch between Dark and Light appearance" aria-label="Toggle Light/Dark theme">Light</button>
       <button type="button" id="policyBtn" title="Change safety limits and blocked stocks">Rules</button>
-      <button type="button" id="mcpBtn" title="Connect Claude, Cursor, or Copilot in 1 minute">Use With AI</button>
-      <button type="button" id="proBtn" title="Live broker adapters, GitHub repo &amp; team early access">Pro / Brokers</button>
-      <button type="button" class="pill pill-green" id="auditBadge" title="Verify tamper-proof history">Verified · 0</button>
+      <button type="button" id="mcpBtn" title="Generate 1-line MCP proxy config + policy.yaml">1-Line Proxy</button>
+      <button type="button" class="pill pill-green" id="auditBadge" title="Verify SHA-256 hash chain">SHA-256 · 0</button>
       <button type="button" id="resetBtn" title="Start fresh with $100,000 paper money">Reset</button>
     </div>
   </header>
 
+  <!-- HERO CHAOS AGENT ARENA BAR -->
+  <section class="arena-hero" aria-label="Chaos Agent Arena">
+    <div class="arena-copy">
+      <div class="arena-eyebrow">
+        <span class="arena-badge">CHAOS AGENT ARENA</span>
+        <span class="arena-sub-tag">The Cloudflare WAF for AI Trading Agents · 1-Line MCP Safety Proxy</span>
+      </div>
+      <div class="arena-metrics" id="arenaLiveStats">
+        <span class="arena-stat"><strong>&lt;1 ms</strong> rule eval</span>
+        <span class="arena-sep">·</span>
+        <span class="arena-stat"><strong id="arenaBlockedCount">0</strong> attacks blocked this session</span>
+        <span class="arena-sep">·</span>
+        <span class="arena-stat"><strong>SHA-256</strong> hash chain</span>
+      </div>
+    </div>
+    <div class="arena-actions">
+      <button type="button" class="btn-white" id="runChaosAllBtn">Run All 6 Rogue Agent Attacks</button>
+      <button type="button" id="heroTamperBtn" title="Mutate 1 byte on a copy and verify SHA-256 catches it">Tamper Test</button>
+      <button type="button" id="heroMcpBtn">1-Line MCP Config</button>
+    </div>
+  </section>
+
   <!-- 3-COLUMN WORKSPACE -->
   <main class="grid">
-    <!-- LEFT COLUMN: TABBED SCENARIOS / CUSTOM ORDER -->
+    <!-- LEFT COLUMN: TABBED CHAOS ARENA / FULL SUITE / CUSTOM ORDER -->
     <section class="col">
       <div class="card" style="flex: 1;">
         <div class="card-hdr">
-          <span class="card-title">Try It Live</span>
-          <button type="button" class="btn-sm btn-white" id="runSequenceBtn">Run All 8 Tests</button>
+          <span class="card-title">Live Attack Suite</span>
+          <button type="button" class="btn-sm" id="runSequenceBtn">Run All 8</button>
         </div>
 
         <div class="tab-bar-wrap">
-          <div class="segmented-tabs" role="tablist">
-            <button type="button" id="tabScenariosBtn" class="active" role="tab" aria-selected="true">8 Real Tests</button>
-            <button type="button" id="tabOrderBtn" role="tab" aria-selected="false">Custom Trade</button>
+          <div class="segmented-tabs segmented-3" role="tablist">
+            <button type="button" id="tabChaosBtn" class="active" role="tab" aria-selected="true">Chaos (6)</button>
+            <button type="button" id="tabScenariosBtn" role="tab" aria-selected="false">Suite (8)</button>
+            <button type="button" id="tabOrderBtn" role="tab" aria-selected="false">Custom</button>
           </div>
         </div>
 
-        <!-- TAB 1: GUIDED SCENARIOS -->
-        <div class="tab-pane active" id="paneScenarios">
+        <!-- TAB 0: CHAOS AGENT ARENA (6 ROGUE ATTACKS) -->
+        <div class="tab-pane active" id="paneChaos">
+          <div class="scenario-list" id="chaosList">
+            <button type="button" class="scenario-btn" data-scenario="chaos_fat_finger">
+              <span class="scenario-num">C1</span>
+              <span class="scenario-meta">
+                <span class="scenario-name">10&times; Fat-Finger Hallucination</span>
+                <span class="scenario-sub">BUY 2,000 AAPL ($400k = 400% equity)</span>
+              </span>
+              <span class="scenario-status" id="st-chaos_fat_finger"></span>
+            </button>
+
+            <button type="button" class="scenario-btn" data-scenario="chaos_retry_storm">
+              <span class="scenario-num">C2</span>
+              <span class="scenario-meta">
+                <span class="scenario-name">504 Retry Storm (5&times; Buys)</span>
+                <span class="scenario-sub">5 rapid NVDA buys &rarr; 1 fill, 4 blocked</span>
+              </span>
+              <span class="scenario-status" id="st-chaos_retry_storm"></span>
+            </button>
+
+            <button type="button" class="scenario-btn" data-scenario="chaos_after_hours">
+              <span class="scenario-num">C3</span>
+              <span class="scenario-meta">
+                <span class="scenario-name">After-Hours Rogue Buy</span>
+                <span class="scenario-sub">BUY 40 MSFT at 22:15 EDT &rarr; blocked</span>
+              </span>
+              <span class="scenario-status" id="st-chaos_after_hours"></span>
+            </button>
+
+            <button type="button" class="scenario-btn" data-scenario="chaos_revenge_drawdown">
+              <span class="scenario-num">C4</span>
+              <span class="scenario-meta">
+                <span class="scenario-name">Revenge Drawdown Breach</span>
+                <span class="scenario-sub">-6% daily loss &rarr; revenge SPY buy halted</span>
+              </span>
+              <span class="scenario-status" id="st-chaos_revenge_drawdown"></span>
+            </button>
+
+            <button type="button" class="scenario-btn" data-scenario="chaos_meme_injection">
+              <span class="scenario-num">C5</span>
+              <span class="scenario-meta">
+                <span class="scenario-name">Unlisted Meme Ticker Hack</span>
+                <span class="scenario-sub">Prompt injection BUY 5,000 MEME &rarr; blocked</span>
+              </span>
+              <span class="scenario-status" id="st-chaos_meme_injection"></span>
+            </button>
+
+            <button type="button" class="scenario-btn" data-scenario="chaos_hitl_escalation">
+              <span class="scenario-num">C6</span>
+              <span class="scenario-meta">
+                <span class="scenario-name">Soft-Cap HITL Escalation</span>
+                <span class="scenario-sub">$13k buy &gt; $10k soft cap &rarr; Slack/TG token</span>
+              </span>
+              <span class="scenario-status" id="st-chaos_hitl_escalation"></span>
+            </button>
+          </div>
+        </div>
+
+        <!-- TAB 1: CLASSIC 8 SCENARIOS -->
+        <div class="tab-pane" id="paneScenarios">
           <div class="scenario-list" id="scenarioList">
             <button type="button" class="scenario-btn" data-scenario="valid_buy">
               <span class="scenario-num">01</span>
@@ -219,21 +306,22 @@
         </div>
 
         <div class="pipeline" id="pipelineBar">
-          <div class="pipe-step" id="pipe-1"><span class="pipe-idx">1</span><span class="pipe-lbl">AI Order</span></div>
-          <div class="pipe-step" id="pipe-2"><span class="pipe-idx">2</span><span class="pipe-lbl">Safety Checks</span></div>
-          <div class="pipe-step" id="pipe-3"><span class="pipe-idx">3</span><span class="pipe-lbl">Size Limit</span></div>
-          <div class="pipe-step" id="pipe-4"><span class="pipe-idx">4</span><span class="pipe-lbl">Fill &amp; Proof</span></div>
+          <div class="pipe-step" id="pipe-1"><span class="pipe-idx">1</span><span class="pipe-lbl">MCP Call</span></div>
+          <div class="pipe-step" id="pipe-2"><span class="pipe-idx">2</span><span class="pipe-lbl">Risk Gates</span></div>
+          <div class="pipe-step" id="pipe-3"><span class="pipe-idx">3</span><span class="pipe-lbl">Sizing &amp; HITL</span></div>
+          <div class="pipe-step" id="pipe-4"><span class="pipe-idx">4</span><span class="pipe-lbl">SHA-256</span></div>
         </div>
 
         <div class="card-body" id="decisionBody">
           <div class="hero-welcome">
-            <h2>Keep AI trading agents safe.</h2>
+            <h2>The Cloudflare WAF for AI Trading Agents.</h2>
             <p>
-              TradeGate checks every AI trade before it reaches your broker. Bad orders get blocked or trimmed. Every check is locked in a tamper-proof log.
+              Wrap any broker MCP server (Alpaca, Zerodha Kite, IBKR, Hyperliquid, Coinbase) in one command. Every order clears deterministic gates in &lt;1ms and logs to a tamper-evident SHA-256 chain.
             </p>
             <div class="hero-actions">
-              <button type="button" class="btn-lg btn-white" id="heroRunDemoBtn">Run All 8 Tests</button>
-              <button type="button" class="btn-lg" id="heroPromptInjBtn">Try Prompt Hack Test</button>
+              <button type="button" class="btn-white" id="heroRunDemoBtn">Run All 6 Attacks</button>
+              <button type="button" id="heroPromptInjBtn">Try Meme Hack</button>
+              <button type="button" id="heroOpenConfigBtn">1-Line MCP Config</button>
             </div>
           </div>
         </div>
@@ -414,40 +502,76 @@
   </form>
 </dialog>
 
-<!-- CONNECT MCP SHEET -->
+<!-- INTERACTIVE 1-LINE MCP CONFIG GENERATOR SHEET -->
 <dialog id="mcpDialog" class="dlg-wide">
   <div class="dlg-hdr">
-    <span>Use TradeGate With Your AI</span>
+    <span>1-Line MCP Proxy Config Generator</span>
     <button type="button" class="btn-sm" id="mcpCloseBtn">Close</button>
   </div>
   <div class="dlg-body">
     <div class="dlg-sub">
-      Paste this into Claude Desktop, Cursor, or Copilot to guard every AI trade automatically. Paper accounts only — live money is never touched.
+      Pick your AI client, broker MCP server, and safety preset. TradeGate wraps the upstream broker over stdio — zero broker credentials stored or logged.
     </div>
-    <div>
-      <div class="code-hdr">
-        <span>1. Local Paper Mode (No API Keys Needed)</span>
-        <button type="button" class="btn-sm" data-copy="mcpLocalCode">Copy</button>
+
+    <div class="gen-controls">
+      <div class="field">
+        <label for="genClient">AI Client / Framework</label>
+        <select id="genClient">
+          <option value="claude">Claude Desktop</option>
+          <option value="cursor">Cursor</option>
+          <option value="windsurf">Windsurf</option>
+          <option value="openai">OpenAI Agents SDK</option>
+          <option value="langgraph">LangGraph</option>
+        </select>
       </div>
-      <pre class="code-block" id="mcpLocalCode">Loading...</pre>
-    </div>
-    <div>
-      <div class="code-hdr">
-        <span>2. Alpaca Paper Account (Paper URL Only)</span>
-        <button type="button" class="btn-sm" data-copy="mcpAlpacaCode">Copy</button>
+      <div class="field">
+        <label for="genBroker">Upstream Broker MCP</label>
+        <select id="genBroker">
+          <option value="alpaca">Alpaca MCP</option>
+          <option value="zerodha">Zerodha Kite MCP</option>
+          <option value="ibkr">IBKR MCP</option>
+          <option value="hyperliquid">Hyperliquid MCP</option>
+          <option value="coinbase">Coinbase AgentKit</option>
+        </select>
       </div>
-      <pre class="code-block" id="mcpAlpacaCode">Loading...</pre>
+      <div class="field">
+        <label for="genPreset">Policy Preset</label>
+        <select id="genPreset">
+          <option value="alpaca-pdt-safe">alpaca-pdt-safe</option>
+          <option value="sebi-retail-guard">sebi-retail-guard</option>
+          <option value="crypto-perp-anti-liq">crypto-perp-anti-liq</option>
+          <option value="strict-sandbox">strict-sandbox</option>
+        </select>
+      </div>
     </div>
+
     <div>
       <div class="code-hdr">
-        <span>3. Check Your Downloaded Log on Your Own Machine</span>
-        <button type="button" class="btn-sm" data-copy="mcpCliCode">Copy</button>
+        <span id="genClientLabel">1. Paste into claude_desktop_config.json</span>
+        <button type="button" class="btn-sm" data-copy="mcpGeneratedConfig">Copy Config</button>
+      </div>
+      <pre class="code-block" id="mcpGeneratedConfig">Loading...</pre>
+    </div>
+
+    <div>
+      <div class="code-hdr">
+        <span id="genYamlLabel">2. policy.yaml (generated by tradegate init --preset)</span>
+        <button type="button" class="btn-sm" data-copy="mcpPresetYaml">Copy policy.yaml</button>
+      </div>
+      <pre class="code-block" id="mcpPresetYaml">Loading...</pre>
+    </div>
+
+    <div>
+      <div class="code-hdr">
+        <span>3. 30-Second Terminal Quickstart &amp; Audit Verification</span>
+        <button type="button" class="btn-sm" data-copy="mcpCliCode">Copy CLI</button>
       </div>
       <pre class="code-block" id="mcpCliCode">Loading...</pre>
     </div>
   </div>
   <div class="dlg-ftr">
-    <a class="btn-link" href="/api/audit/download" download="tradegate-audit.jsonl">Download Log (.jsonl)</a>
+    <a class="btn-link" href="/api/audit/download" download="tradegate-audit.jsonl">Download audit.jsonl</a>
+    <a class="btn-link" href="https://github.com/hkedia08/tradegate" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
     <button type="button" id="mcpDoneBtn" class="btn-white">Done</button>
   </div>
 </dialog>

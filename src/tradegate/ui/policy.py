@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from tradegate.core.models import Market, TradingMode
+from tradegate.presets import list_presets
 from tradegate.risk.config import (
     FeeConfig,
     Limits,
@@ -270,7 +271,7 @@ def build_sandbox_config(root: Path, policy: PolicySettings) -> RiskConfig:
 
 
 def build_mcp_config_payload() -> dict[str, Any]:
-    """Return copy-paste MCP client JSON configs and CLI quickstart commands."""
+    """Return copy-paste MCP client JSON configs, 1-line proxy templates, presets, and CLI quickstart."""
     local_mcp = {
         "mcpServers": {
             "tradegate": {
@@ -297,15 +298,64 @@ def build_mcp_config_payload() -> dict[str, Any]:
             }
         }
     }
+    brokers = [
+        {
+            "id": "alpaca",
+            "name": "Alpaca MCP",
+            "default_preset": "alpaca-pdt-safe",
+            "upstream_cmd": ["uvx", "alpaca-mcp-server"],
+            "env": {"ALPACA_API_KEY": "PK_YOUR_PAPER_KEY", "ALPACA_SECRET_KEY": "YOUR_PAPER_SECRET"},
+        },
+        {
+            "id": "zerodha",
+            "name": "Zerodha Kite MCP",
+            "default_preset": "sebi-retail-guard",
+            "upstream_cmd": ["npx", "-y", "@zerodha/kite-mcp"],
+            "env": {"KITE_API_KEY": "YOUR_KITE_KEY", "KITE_ACCESS_TOKEN": "YOUR_KITE_TOKEN"},
+        },
+        {
+            "id": "ibkr",
+            "name": "IBKR MCP",
+            "default_preset": "alpaca-pdt-safe",
+            "upstream_cmd": ["uvx", "ibkr-mcp-server"],
+            "env": {"IBKR_ACCOUNT_ID": "DU1234567", "IBKR_PAPER": "true"},
+        },
+        {
+            "id": "hyperliquid",
+            "name": "Hyperliquid MCP",
+            "default_preset": "crypto-perp-anti-liq",
+            "upstream_cmd": ["npx", "-y", "hyperliquid-mcp"],
+            "env": {"HYPERLIQUID_NETWORK": "testnet", "HYPERLIQUID_WALLET": "0xYOUR_TESTNET_WALLET"},
+        },
+        {
+            "id": "coinbase",
+            "name": "Coinbase AgentKit",
+            "default_preset": "crypto-perp-anti-liq",
+            "upstream_cmd": ["npx", "-y", "@coinbase/agentkit-mcp"],
+            "env": {"CDP_API_KEY_NAME": "YOUR_CDP_KEY", "CDP_NETWORK_ID": "base-sepolia"},
+        },
+    ]
+    clients = [
+        {"id": "claude", "name": "Claude Desktop", "file": "claude_desktop_config.json", "kind": "mcp_json"},
+        {"id": "cursor", "name": "Cursor", "file": ".cursor/mcp.json", "kind": "mcp_json"},
+        {"id": "windsurf", "name": "Windsurf", "file": "~/.codeium/windsurf/mcp_config.json", "kind": "mcp_json"},
+        {"id": "openai", "name": "OpenAI Agents", "file": "agent.py", "kind": "python_openai"},
+        {"id": "langgraph", "name": "LangGraph", "file": "graph.py", "kind": "python_langgraph"},
+    ]
     return {
         "local_mcp_json": json.dumps(local_mcp, indent=2),
         "alpaca_mcp_json": json.dumps(alpaca_mcp, indent=2),
+        "clients": clients,
+        "brokers": brokers,
+        "presets": list_presets(),
         "cli_commands": {
             "install": 'pip install -e ".[all]"',
+            "init_preset": "tradegate init --preset alpaca-pdt-safe",
+            "run_proxy": "tradegate proxy --policy policy.yaml --broker-profile alpaca -- uvx alpaca-mcp-server",
             "run_ui": "tradegate ui",
             "run_demo": "tradegate demo",
             "run_mcp": "tradegate mcp --state-dir ./var/tradegate --broker local --initial-cash 100000",
-            "verify_audit": "tradegate verify-audit tradegate-audit.jsonl",
+            "verify_audit": "tradegate verify tradegate-audit.jsonl",
         },
         "tools": [
             "check_order",

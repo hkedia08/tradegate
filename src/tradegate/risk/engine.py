@@ -12,6 +12,7 @@ import contextlib
 import copy
 import dataclasses
 import hashlib
+import secrets
 import threading
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
@@ -38,7 +39,7 @@ from .config import RiskConfig
 from .kill_switch import KillSwitch, KillSwitchStatus
 from .market_hours import MarketClock, SessionHoursFn, TradingDayFn
 from .portfolio import PortfolioRiskStatus, evaluate_controls
-from .rules import GATE_RULES, SIZING_RULES, CheckContext, min_notional_violation
+from .rules import GATE_RULES, SIZING_RULES, CheckContext, is_full_exit, min_notional_violation
 from .state import AccountState, OrderRecord, RiskState, RiskStateError, RiskStateStore
 
 ZERO = Decimal("0")
@@ -135,6 +136,9 @@ class DefaultRiskEngine:
         self._config_fp = self.config.fingerprint()
         self._fatal: str | None = None
         self._no_sell_credit: set[str] = set()
+        self._hitl_pending: dict[str, dict[str, Any]] = {}
+        self._hitl_approved: dict[str, str] = {}
+        self._hitl_approved_coids: dict[str, str] = {}
         self._process_lock: ProcessLock | None = None
         self.state = RiskState()
         self._startup()
@@ -251,6 +255,91 @@ class DefaultRiskEngine:
 
     def reset_kill_switch(self, reason: str, actor: str) -> KillSwitchStatus:
         return self.kill_switch.reset(reason, actor)
+
+    def approve_hitl(
+        self,
+        token: str,
+        *,
+        actor: str,
+        reason: str = "Human operator approved soft-cap order",
+    ) -> dict[str, Any]:
+        """Approve a pending soft-cap HITL token and log the operator approval to the audit chain."""
+        clean_token = token.strip()
+        clean_actor = actor.strip()
+        clean_reason = reason.strip()
+        if not clean_token:
+            raise ValueError("approval token must be non-empty")
+        if not clean_actor:
+            raise ValueError("actor must be non-empty")
+        if len(clean_reason) < 5:
+            raise ValueError("approval reason must be at least 5 characters")
+        with self._lock:
+            self._require_healthy()
+            pending = self._hitl_pending.pop(clean_token, None)
+            if pending is None:
+                raise ValueError(f"unknown or already consumed HITL approval token: {clean_token!r}")
+            self._hitl_approved[clean_token] = clean_actor
+            coid = str(pending["client_order_id"])
+            self._hitl_approved_coids[coid] = clean_token
+            record = self.audit.append(
+                "hitl_approved",
+                {
+                    "approval_token": clean_token,
+                    "client_order_id": coid,
+                    "symbol": pending["symbol"],
+                    "side": pending["side"],
+                    "quantity": pending["quantity"],
+                    "notional": pending["notional"],
+                    "actor": clean_actor,
+                    "reason": clean_reason,
+                },
+            )
+            return {
+                "approved": True,
+                "approval_token": clean_token,
+                "client_order_id": coid,
+                "actor": clean_actor,
+                "reason": clean_reason,
+                "audit_hash": str(record["hash"]),
+            }
+
+    def pending_hitl_approvals(self) -> list[dict[str, Any]]:
+        """Return currently pending human-in-the-loop soft-cap approval requests."""
+        with self._lock:
+            return [dict(item) for item in self._hitl_pending.values()]
+
+    def _is_hitl_authorized(self, order: Order) -> bool:
+        if order.client_order_id in self._hitl_approved_coids:
+            return True
+        if order.tag and order.tag.startswith("hitl_approved:"):
+            supplied = order.tag.removeprefix("hitl_approved:").strip()
+            if supplied and (supplied in self._hitl_approved or supplied in self.config.limits.hitl_approval_tokens):
+                return True
+        return False
+
+    def _issue_hitl_token(
+        self,
+        ctx: CheckContext,
+        qty: Quantity,
+        notional: Decimal,
+        now: datetime,
+    ) -> str:
+        for tok, existing in self._hitl_pending.items():
+            if existing["client_order_id"] == ctx.order.client_order_id:
+                return tok
+        token = f"hitl-{secrets.token_hex(6)}"
+        self._hitl_pending[token] = {
+            "approval_token": token,
+            "client_order_id": ctx.order.client_order_id,
+            "symbol": ctx.order.instrument.symbol,
+            "market": ctx.order.instrument.market.value,
+            "side": ctx.order.side.value,
+            "quantity": qty,
+            "notional": f"{notional:.2f}",
+            "soft_notional_limit": f"{self.config.limits.soft_notional_limit:.2f}",
+            "created_at": now.isoformat(),
+        }
+        return token
 
     def set_start_of_day_equity(self, account_id: str, equity: Decimal, day: date) -> None:
         """Pin the daily-loss baseline (e.g. the broker's prior-close equity) for ``day``."""
@@ -649,7 +738,37 @@ class DefaultRiskEngine:
         if approved_qty is not None and (floor := min_notional_violation(ctx, approved_qty)):
             reasons.append(floor)
             approved_qty = None
-        if approved_qty is None:
+
+        soft_cap = self.config.limits.soft_notional_limit
+        hitl_token: str | None = None
+        if (
+            approved_qty is not None
+            and soft_cap is not None
+            and ctx.unit_price is not None
+            and not is_full_exit(ctx, approved_qty)
+        ):
+            effective_notional = ctx.notional(approved_qty)
+            if effective_notional > soft_cap and not self._is_hitl_authorized(order):
+                hitl_token = self._issue_hitl_token(ctx, approved_qty, effective_notional, now)
+                adjusted = approved_qty if approved_qty != order.quantity else None
+                hitl_reason = (
+                    f"REQUIRE_HUMAN_APPROVAL: order notional {effective_notional:.2f} exceeds "
+                    f"soft_notional_limit {soft_cap:.2f}; human approval required (token={hitl_token})"
+                )
+                decision = RiskDecision(
+                    False,
+                    order,
+                    (hitl_reason,),
+                    adjusted_quantity=adjusted,
+                    warnings=status.warnings,
+                    requires_human_approval=True,
+                    approval_token=hitl_token,
+                )
+                approved_qty = None
+
+        if hitl_token is not None:
+            pass
+        elif approved_qty is None:
             decision = RiskDecision(False, order, tuple(reasons + caps) or ("rejected",), warnings=status.warnings)
         else:
             adjusted = approved_qty if approved_qty != order.quantity else None
@@ -945,7 +1064,7 @@ class DefaultRiskEngine:
         metrics: dict[str, Any],
         warnings: tuple[str, ...],
     ) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "account_id": account.account_id,
             "approved": decision.approved,
             "reasons": list(decision.reasons),
@@ -955,6 +1074,10 @@ class DefaultRiskEngine:
             "warnings": list(warnings),
             "config_fingerprint": self._config_fp,
         }
+        if decision.requires_human_approval:
+            payload["requires_human_approval"] = True
+            payload["approval_token"] = decision.approval_token
+        return payload
 
     def _safe_audit_decision(
         self,
