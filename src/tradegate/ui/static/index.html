@@ -72,9 +72,13 @@
       </div>
     </div>
     <div class="arena-actions">
-      <button type="button" class="btn-white" id="runChaosAllBtn">Run All 6 Rogue Agent Attacks</button>
-      <button type="button" id="heroTamperBtn" title="Mutate 1 byte on a copy and verify SHA-256 catches it">Tamper Test</button>
-      <button type="button" id="heroMcpBtn">1-Line MCP Config</button>
+      <button type="button" class="install-pill mono" id="heroInstallCopyBtn" title="Click to copy install command">
+        <span class="install-prompt">$</span>
+        <span>pip install tradegate-firewall</span>
+        <span class="install-copy-tag" id="heroInstallCopyTag">Copy</span>
+      </button>
+      <button type="button" id="heroMcpBtn">1-Line MCP Proxy</button>
+      <button type="button" class="btn-white" id="runChaosAllBtn">Run 6 Rogue AI Attacks</button>
     </div>
   </section>
 
@@ -319,9 +323,8 @@
               Wrap any broker MCP server (Alpaca, Zerodha Kite, IBKR, Hyperliquid, Coinbase) in one command. Every order clears deterministic gates in &lt;1ms and logs to a tamper-evident SHA-256 chain.
             </p>
             <div class="hero-actions">
-              <button type="button" class="btn-white" id="heroRunDemoBtn">Run All 6 Attacks</button>
-              <button type="button" id="heroPromptInjBtn">Try Meme Hack</button>
-              <button type="button" id="heroOpenConfigBtn">1-Line MCP Config</button>
+              <button type="button" class="btn-white" id="heroRunDemoBtn">Run 6 Rogue AI Attacks</button>
+              <button type="button" id="heroOpenConfigBtn">1-Line MCP Proxy</button>
             </div>
           </div>
         </div>
@@ -399,7 +402,7 @@
           <span class="card-title">Tamper-Proof History</span>
           <div style="display:flex;gap:5px;align-items:center;">
             <button type="button" class="btn-sm" id="verifyChainBtn">Verify</button>
-            <button type="button" class="btn-sm" id="tamperQuickBtn">Test Tamper</button>
+            <button type="button" class="btn-sm" id="tamperQuickBtn" title="Mutate 1 byte on a copy and verify SHA-256 catches it">Tamper Test</button>
             <a class="btn-link btn-sm" href="/api/audit/download" download="tradegate-audit.jsonl" title="Download real audit.jsonl file">Download</a>
           </div>
         </div>

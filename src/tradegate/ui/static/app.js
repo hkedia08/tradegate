@@ -104,7 +104,7 @@
 
   function setBusy(flag) {
     state.busy = flag;
-    document.querySelectorAll(".scenario-btn, #runChaosAllBtn, #heroTamperBtn, #runSequenceBtn, #dryRunBtn, #submitOrderBtn, #resetBtn, #verifyChainBtn, #tamperQuickBtn, #policyBtn, #heroRunDemoBtn, #heroPromptInjBtn").forEach((el) => {
+    document.querySelectorAll(".scenario-btn, #runChaosAllBtn, #runSequenceBtn, #dryRunBtn, #submitOrderBtn, #resetBtn, #verifyChainBtn, #tamperQuickBtn, #policyBtn, #heroRunDemoBtn").forEach((el) => {
       el.disabled = flag;
     });
   }
@@ -804,11 +804,25 @@
   if ($("runChaosAllBtn")) {
     $("runChaosAllBtn").addEventListener("click", () => { if (!state.busy) runChaosSuite(); });
   }
-  if ($("heroTamperBtn")) {
-    $("heroTamperBtn").addEventListener("click", async () => {
-      if (state.busy) return;
-      setBusy(true);
-      try { await runScenario("tamper_audit"); } finally { setBusy(false); }
+  if ($("heroInstallCopyBtn")) {
+    let copyResetTimer = null;
+    $("heroInstallCopyBtn").addEventListener("click", async () => {
+      const cmd = "pip install tradegate-firewall";
+      const pill = $("heroInstallCopyBtn");
+      const tag = $("heroInstallCopyTag");
+      try {
+        await navigator.clipboard.writeText(cmd);
+        pill.classList.add("copied");
+        if (tag) tag.textContent = "Copied";
+        showToast("Copied: pip install tradegate-firewall");
+        clearTimeout(copyResetTimer);
+        copyResetTimer = setTimeout(() => {
+          pill.classList.remove("copied");
+          if (tag) tag.textContent = "Copy";
+        }, 1800);
+      } catch {
+        showToast(cmd);
+      }
     });
   }
   if ($("heroMcpBtn")) {
@@ -818,9 +832,6 @@
   $("decisionBody").addEventListener("click", async (ev) => {
     if (ev.target.closest("#heroRunDemoBtn") && !state.busy) {
       runChaosSuite();
-    } else if (ev.target.closest("#heroPromptInjBtn") && !state.busy) {
-      setBusy(true);
-      try { await runScenario("chaos_meme_injection"); } finally { setBusy(false); }
     } else if (ev.target.closest("#heroOpenConfigBtn")) {
       openMcpDialog();
     }
@@ -897,9 +908,8 @@
           <h2>Fresh $100,000.00 paper account ready.</h2>
           <p>Your portfolio, safety rules, emergency stop, and tamper-proof log are all reset.</p>
           <div class="hero-actions">
-            <button type="button" class="btn-white" id="heroRunDemoBtn">Run All 6 Attacks</button>
-            <button type="button" id="heroPromptInjBtn">Try Meme Hack</button>
-            <button type="button" id="heroOpenConfigBtn">1-Line MCP Config</button>
+            <button type="button" class="btn-white" id="heroRunDemoBtn">Run 6 Rogue AI Attacks</button>
+            <button type="button" id="heroOpenConfigBtn">1-Line MCP Proxy</button>
           </div>
         </div>
       `;

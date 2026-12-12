@@ -80,11 +80,7 @@ class TradeGateway:
         resolved_market = market if isinstance(market, Market) else Market(market.strip().upper())
         resolved_side = side if isinstance(side, Side) else Side(side.strip().upper())
         resolved_type = order_type if isinstance(order_type, OrderType) else OrderType(order_type.strip().upper())
-        default_exchange = {
-            Market.US: "NASDAQ",
-            Market.IN: "NSE",
-            Market.CRYPTO: "CRYPTO",
-        }[resolved_market]
+        default_exchange = {Market.US: "NASDAQ", Market.IN: "NSE", Market.CRYPTO: "CRYPTO"}[resolved_market]
         default_currency = {Market.US: "USD", Market.IN: "INR", Market.CRYPTO: "USD"}[resolved_market]
         resolved_exchange = exchange or default_exchange
         resolved_currency = currency or default_currency
@@ -222,10 +218,7 @@ class TradeGateway:
                     if hitl_notifier is not None:
                         ref_p = merged_prices.get(
                             f"{order.instrument.market.value}:{order.instrument.symbol}",
-                            merged_prices.get(
-                                order.instrument.symbol,
-                                order.limit_price or Decimal("0"),
-                            ),
+                            merged_prices.get(order.instrument.symbol, order.limit_price or Decimal("0")),
                         )
                         eff_qty = (
                             decision.adjusted_quantity if decision.adjusted_quantity is not None else order.quantity
@@ -298,10 +291,7 @@ class TradeGateway:
                     self.engine.revoke_sell_credit(order.client_order_id)
                 rec = self.engine.audit.append(
                     "broker_submission_ambiguous",
-                    {
-                        "client_order_id": order.client_order_id,
-                        "error": f"{type(exc).__name__}: {exc}",
-                    },
+                    {"client_order_id": order.client_order_id, "error": f"{type(exc).__name__}: {exc}"},
                 )
                 return {
                     "approved": True,

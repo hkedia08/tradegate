@@ -611,11 +611,16 @@ def test_ui_chaos_agent_arena_og_image_and_healthz_metrics(ui_server: tuple[str,
         assert head_resp.status == 200
         assert head_resp.read() == b""
 
-    # 2. Index HTML includes og:image, theme toggle, and Chaos Arena hero controls
+    # 2. Index HTML includes og:image, theme toggle, focused 2-CTA hero bar, and 1-click install pill
     status, html = _http_request(base_url, "GET", "/")
     assert status == 200
     assert 'property="og:image" content="/og-image.svg"' in html
     assert 'id="runChaosAllBtn"' in html
+    assert "Run 6 Rogue AI Attacks" in html
+    assert 'id="heroInstallCopyBtn"' in html
+    assert "pip install tradegate-firewall" in html
+    assert 'id="heroTamperBtn"' not in html
+    assert 'id="tamperQuickBtn"' in html
     assert 'id="themeToggleBtn"' in html
 
     # 3. Enriched /api/mcp-config supplies 5 clients, 5 brokers, and 4 YAML presets
