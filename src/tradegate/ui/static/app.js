@@ -63,6 +63,12 @@
   })();
 
   let toastTimer = null;
+  function hideToast() {
+    clearTimeout(toastTimer);
+    const el = $("toast");
+    if (el) el.classList.remove("show");
+  }
+
   function showToast(msg) {
     const el = $("toast");
     el.textContent = msg;
@@ -1364,7 +1370,114 @@
       return PF.formatQty(val);
     }
 
+    const LIMIT_IDS = [
+      "pfLimPosPct",
+      "pfLimOrdPct",
+      "pfLimOrdNotional",
+      "pfLimGrossPct",
+      "pfLimMinCash",
+    ];
+
+    function updateLimitsBadge() {
+      const badge = $("pfLimitsSummaryBadge");
+      const active = LIMIT_IDS.filter((id) => String($(id)?.value || "").trim() !== "").length;
+      const unchecked = LIMIT_IDS.length - active;
+      if (badge) {
+        badge.textContent =
+          active > 0
+            ? `${active} / ${LIMIT_IDS.length} active · ${unchecked} unchecked`
+            : `0 / ${LIMIT_IDS.length} limits active`;
+        badge.classList.toggle("has-active", active > 0);
+      }
+      const chkLim = $("pfChkLimits");
+      if (chkLim) {
+        chkLim.classList.toggle("done", active > 0);
+        const span = chkLim.querySelector("span:last-child");
+        if (span) {
+          span.innerHTML =
+            active > 0
+              ? `<strong>Optional Limits</strong> — ${active} of ${LIMIT_IDS.length} active (${unchecked} unchecked)`
+              : `<strong>Optional Limits</strong> — 0 of ${LIMIT_IDS.length} active (expand Step 3 to check caps)`;
+        }
+      }
+    }
+
+    function updateReadinessChecklist() {
+      updateLimitsBadge();
+      const chkCsv = $("pfChkCsv");
+      const chkCur = $("pfChkCurrency");
+      const chkCash = $("pfChkCash");
+      const chkTrade = $("pfChkTrade");
+
+      if (chkCsv) {
+        const hasText = Boolean(String($("pfCsvText").value || "").trim());
+        const csvOk = Boolean(pfState.csvResult && pfState.csvResult.ok);
+        const csvErr = Boolean(hasText && pfState.csvResult && !pfState.csvResult.ok);
+        chkCsv.classList.toggle("done", csvOk);
+        chkCsv.classList.toggle("error", csvErr);
+      }
+      if (chkCur) {
+        chkCur.classList.toggle("done", Boolean($("pfCurrency").value));
+      }
+      if (chkCash) {
+        const rawCash = String($("pfCash").value || "").trim();
+        const cashVal = Number(rawCash);
+        chkCash.classList.toggle("done", rawCash !== "" && Number.isFinite(cashVal) && cashVal >= 0);
+      }
+      if (chkTrade) {
+        const symOk = PF.normalizeEquitySymbol($("pfSymbol").value).ok;
+        const qtyVal = Number($("pfQty").value);
+        const priceVal = Number($("pfPrice").value);
+        chkTrade.classList.toggle(
+          "done",
+          symOk && Number.isFinite(qtyVal) && qtyVal > 0 && Number.isFinite(priceVal) && priceVal > 0
+        );
+      }
+    }
+
+    function setPasteOpen(open) {
+      const wrap = $("pfPasteWrap");
+      const btn = $("pfPasteToggleBtn");
+      if (!wrap || !btn) return;
+      wrap.hidden = !open;
+      btn.setAttribute("aria-expanded", String(open));
+      const hasData = Boolean(String($("pfCsvText").value || "").trim());
+      btn.textContent = open ? "Hide Paste Box" : hasData ? "Edit Pasted CSV" : "Paste CSV";
+    }
+
+    function focusFirstMissingField() {
+      if (!String($("pfCsvText").value || "").trim() || (pfState.csvResult && !pfState.csvResult.ok)) {
+        setPasteOpen(true);
+        $("pfCsvText").focus();
+        return;
+      }
+      if (!$("pfCurrency").value) {
+        $("pfCurrency").focus();
+        return;
+      }
+      if (String($("pfCash").value || "").trim() === "") {
+        $("pfCash").focus();
+        return;
+      }
+      if (!PF.normalizeEquitySymbol($("pfSymbol").value).ok) {
+        $("pfSymbol").focus();
+        return;
+      }
+      if (!(Number($("pfQty").value) > 0)) {
+        $("pfQty").focus();
+        return;
+      }
+      if (!(Number($("pfPrice").value) > 0)) {
+        $("pfPrice").focus();
+        return;
+      }
+      const det = $("pfLimitsDetails");
+      if (det) det.open = true;
+      $("pfLimPosPct").focus();
+    }
+
     function markResultStale() {
+      updateReadinessChecklist();
       if (!pfState.hasResult || pfState.isStale) return;
       pfState.isStale = true;
       const body = $("pfResultBody");
@@ -1376,7 +1489,8 @@
         banner.className = "pf-stale-banner";
         banner.setAttribute("role", "status");
         banner.innerHTML =
-          "<strong>Result is out of date:</strong> Inputs changed after the last calculation. Click <strong>Run Read-Only Preflight</strong> to recalculate.";
+          '<span><strong>Result is out of date:</strong> Inputs changed after the last check.</span>' +
+          '<button type="button" class="btn-sm btn-white" id="pfStaleRerunBtn">Re-run Now</button>';
         body.prepend(banner);
         body.classList.add("pf-result-stale");
       }
@@ -1494,13 +1608,26 @@
         vNote = "Fix the missing, invalid, or ambiguous inputs below before evaluating.";
       }
 
+      let recoveryHtml = "";
+      if (res.status === "CANNOT_EVALUATE") {
+        recoveryHtml =
+          '<div class="pf-recovery-row"><button type="button" class="btn-sm btn-white" data-pf-action="focus-missing">Jump to First Missing / Invalid Field</button></div>';
+      } else if (res.status === "NO_LIMITS_SET") {
+        recoveryHtml =
+          '<div class="pf-recovery-row"><button type="button" class="btn-sm btn-white" data-pf-action="open-limits">Add Optional Risk Limits (Step 3)</button></div>';
+      } else if (res.status === "BREACH") {
+        recoveryHtml =
+          '<div class="pf-recovery-row"><button type="button" class="btn-sm" data-pf-action="focus-qty">Adjust Quantity</button><button type="button" class="btn-sm" data-pf-action="open-limits">Review Limits (Step 3)</button></div>';
+      }
+
       const parts = [
-        `<div class="pf-verdict-box ${vCls}" id="pfVerdictBox" data-status="${esc(res.status)}">
+        `<div class="pf-verdict-box ${vCls}" id="pfVerdictBox" data-status="${esc(res.status)}" tabindex="-1">
           <div class="pf-verdict-head">
             <span class="pf-verdict-title">${esc(res.verdictLabel)}</span>
             <span class="pf-verdict-tag">INFORMATIONAL · NOT ENFORCED</span>
           </div>
           <div class="pf-verdict-note">${esc(vNote)}</div>
+          ${recoveryHtml}
         </div>`,
       ];
 
@@ -1522,7 +1649,7 @@
             <div class="pf-list">
               ${res.breaches
                 .map(
-                  (b) => `<div class="pf-item breach"><strong>${esc(b.label)} · ${esc(b.code)}</strong>${esc(b.reason)}</div>`
+                  (b) => `<div class="pf-item breach" data-code="${esc(b.code)}"><strong>${esc(b.label)}<span class="sr-only"> (${esc(b.code)})</span></strong>${esc(b.reason)}</div>`
                 )
                 .join("")}
             </div>
@@ -1536,8 +1663,13 @@
         parts.push(`
           <div>
             <div class="pf-section-title">Before vs. After Exposure &amp; Cash Impact (${esc(cur)})</div>
+            <div class="pf-order-strip mono">
+              <span><strong>${esc(m.side)} ${esc(fmtQty(m.tradeQty))} ${esc(m.symbol)}</strong> @ ${esc(fmtCur(m.tradePrice, cur))}</span>
+              <span>Notional: <strong>${esc(fmtCur(m.orderNotional, cur))}</strong> (${esc(fmtPct(m.orderPctEquity))} of equity)</span>
+              <span>Est. fee: <strong>${esc(fmtCur(m.estimatedFee, cur))}</strong></span>
+            </div>
             <div class="pf-table-wrap">
-              <table class="pf-table" id="pfImpactTable">
+              <table class="pf-table pf-table-responsive" id="pfImpactTable">
                 <thead>
                   <tr>
                     <th>Metric</th>
@@ -1548,40 +1680,34 @@
                 </thead>
                 <tbody>
                   <tr>
-                    <td>Available Cash</td>
-                    <td class="num">${esc(fmtCur(m.cashBefore, cur))}</td>
-                    <td class="num">${esc(fmtCur(m.cashAfter, cur))}</td>
-                    <td class="num" style="${deltaCls}">${esc(fmtSignedCur(m.cashDelta, cur))}</td>
+                    <td class="pf-row-head">Available Cash</td>
+                    <td class="num" data-label="Before">${esc(fmtCur(m.cashBefore, cur))}</td>
+                    <td class="num" data-label="After">${esc(fmtCur(m.cashAfter, cur))}</td>
+                    <td class="num" data-label="Change" style="${deltaCls}">${esc(fmtSignedCur(m.cashDelta, cur))}</td>
                   </tr>
                   <tr>
-                    <td>Holdings Value</td>
-                    <td class="num">${esc(fmtCur(m.holdingsValBefore, cur))}</td>
-                    <td class="num">${esc(fmtCur(m.holdingsValAfter, cur))}</td>
-                    <td class="num">${esc(fmtSignedCur(m.holdingsValAfter - m.holdingsValBefore, cur))}</td>
+                    <td class="pf-row-head">Holdings Value</td>
+                    <td class="num" data-label="Before">${esc(fmtCur(m.holdingsValBefore, cur))}</td>
+                    <td class="num" data-label="After">${esc(fmtCur(m.holdingsValAfter, cur))}</td>
+                    <td class="num" data-label="Change">${esc(fmtSignedCur(m.holdingsValAfter - m.holdingsValBefore, cur))}</td>
                   </tr>
                   <tr>
-                    <td>Total Equity</td>
-                    <td class="num">${esc(fmtCur(m.equityBefore, cur))}</td>
-                    <td class="num">${esc(fmtCur(m.equityAfter, cur))}</td>
-                    <td class="num">${esc(fmtSignedCur(m.equityAfter - m.equityBefore, cur))}</td>
+                    <td class="pf-row-head">Total Equity</td>
+                    <td class="num" data-label="Before">${esc(fmtCur(m.equityBefore, cur))}</td>
+                    <td class="num" data-label="After">${esc(fmtCur(m.equityAfter, cur))}</td>
+                    <td class="num" data-label="Change">${esc(fmtSignedCur(m.equityAfter - m.equityBefore, cur))}</td>
                   </tr>
                   <tr>
-                    <td>${esc(m.symbol)} Position (${esc(fmtQty(m.symQtyBefore))} &rarr; ${esc(fmtQty(m.symQtyAfter))})</td>
-                    <td class="num">${esc(fmtCur(m.symValBefore, cur))} (${esc(fmtPct(m.symWeightBeforePct))})</td>
-                    <td class="num">${esc(fmtCur(m.symValAfter, cur))} (${esc(fmtPct(m.symWeightAfterPct))})</td>
-                    <td class="num">${esc(fmtSignedCur(m.symValAfter - m.symValBefore, cur))}</td>
+                    <td class="pf-row-head">${esc(m.symbol)} (${esc(fmtQty(m.symQtyBefore))} &rarr; ${esc(fmtQty(m.symQtyAfter))})</td>
+                    <td class="num" data-label="Before">${esc(fmtCur(m.symValBefore, cur))} (${esc(fmtPct(m.symWeightBeforePct))})</td>
+                    <td class="num" data-label="After">${esc(fmtCur(m.symValAfter, cur))} (${esc(fmtPct(m.symWeightAfterPct))})</td>
+                    <td class="num" data-label="Change">${esc(fmtSignedCur(m.symValAfter - m.symValBefore, cur))}</td>
                   </tr>
                   <tr>
-                    <td>Total Invested / Gross Exposure</td>
-                    <td class="num">${esc(fmtPct(m.grossBeforePct))}</td>
-                    <td class="num">${esc(fmtPct(m.grossAfterPct))}</td>
-                    <td class="num">${esc(fmtPctSigned(m.grossAfterPct - m.grossBeforePct))}</td>
-                  </tr>
-                  <tr>
-                    <td>Proposed ${esc(m.side)} ${esc(fmtQty(m.tradeQty))} ${esc(m.symbol)} @ ${esc(fmtCur(m.tradePrice, cur))}</td>
-                    <td class="num">Notional: ${esc(fmtCur(m.orderNotional, cur))}</td>
-                    <td class="num">${esc(fmtPct(m.orderPctEquity))} of equity</td>
-                    <td class="num">Est. fee: ${esc(fmtCur(m.estimatedFee, cur))}</td>
+                    <td class="pf-row-head">Gross Exposure</td>
+                    <td class="num" data-label="Before">${esc(fmtPct(m.grossBeforePct))}</td>
+                    <td class="num" data-label="After">${esc(fmtPct(m.grossAfterPct))}</td>
+                    <td class="num" data-label="Change">${esc(fmtPctSigned(m.grossAfterPct - m.grossBeforePct))}</td>
                   </tr>
                 </tbody>
               </table>
@@ -1590,6 +1716,11 @@
         `);
 
         if (m.afterHoldings.length > 0) {
+          const breachingSymbols = new Set(
+            (res.breaches || [])
+              .filter((b) => b.code === "MAX_POSITION_WEIGHT" && b.symbol)
+              .map((b) => b.symbol)
+          );
           const shownCount = Math.min(12, m.afterHoldings.length);
           const truncNote =
             m.afterHoldings.length > 12
@@ -1599,7 +1730,7 @@
             <div>
               <div class="pf-section-title">Post-Trade Holdings Concentration (${m.afterHoldings.length} positions${truncNote})</div>
               <div class="pf-table-wrap">
-                <table class="pf-table">
+                <table class="pf-table pf-table-responsive" id="pfConcentrationTable">
                   <thead>
                     <tr>
                       <th>Symbol</th>
@@ -1613,12 +1744,12 @@
                     ${m.afterHoldings
                       .slice(0, 12)
                       .map(
-                        (h) => `<tr>
-                          <td class="mono" style="font-weight:650;">${esc(h.symbol)}</td>
-                          <td class="num">${esc(fmtQty(h.qtyBefore))} &rarr; ${esc(fmtQty(h.qtyAfter))}</td>
-                          <td class="num">${esc(fmtCur(h.valAfter, cur))}</td>
-                          <td class="num">${esc(fmtPct(h.weightBeforePct))}</td>
-                          <td class="num" style="font-weight:650;">${esc(fmtPct(h.weightAfterPct))}</td>
+                        (h) => `<tr class="${breachingSymbols.has(h.symbol) ? "pf-row-breach" : ""}">
+                          <td class="pf-row-head mono" style="font-weight:650;">${esc(h.symbol)}</td>
+                          <td class="num" data-label="Qty">${esc(fmtQty(h.qtyBefore))} &rarr; ${esc(fmtQty(h.qtyAfter))}</td>
+                          <td class="num" data-label="Value After">${esc(fmtCur(h.valAfter, cur))}</td>
+                          <td class="num" data-label="Weight Before">${esc(fmtPct(h.weightBeforePct))}</td>
+                          <td class="num" data-label="Weight After" style="font-weight:650;">${esc(fmtPct(h.weightAfterPct))}</td>
                         </tr>`
                       )
                       .join("")}
@@ -1680,6 +1811,13 @@
       container.classList.remove("pf-result-stale");
       if ($("pfResultScope")) $("pfResultScope").textContent = DEFAULT_SCOPE_TEXT;
       container.innerHTML = parts.join("");
+      const verdictEl = $("pfVerdictBox");
+      if (verdictEl) {
+        if (window.innerWidth <= 1020 && typeof verdictEl.scrollIntoView === "function") {
+          verdictEl.scrollIntoView({ behavior: "auto", block: "start" });
+        }
+        verdictEl.focus({ preventScroll: true });
+      }
     }
 
     function setPfSide(nextSide) {
@@ -1690,10 +1828,40 @@
       }
       $("pfBuyBtn").classList.toggle("active-buy", pfState.side === "BUY");
       $("pfSellBtn").classList.toggle("active-sell", pfState.side === "SELL");
+      $("pfBuyBtn").setAttribute("aria-pressed", String(pfState.side === "BUY"));
+      $("pfSellBtn").setAttribute("aria-pressed", String(pfState.side === "SELL"));
     }
+
+    $("pfResultBody").addEventListener("click", (ev) => {
+      const rerunBtn = ev.target.closest("#pfStaleRerunBtn");
+      if (rerunBtn) {
+        $("pfForm").requestSubmit();
+        return;
+      }
+      const actBtn = ev.target.closest("button[data-pf-action]");
+      if (!actBtn) return;
+      const action = actBtn.dataset.pfAction;
+      if (action === "focus-missing") {
+        focusFirstMissingField();
+      } else if (action === "open-limits") {
+        const det = $("pfLimitsDetails");
+        if (det) det.open = true;
+        $("pfLimPosPct").focus();
+      } else if (action === "focus-qty") {
+        $("pfQty").focus();
+      }
+    });
 
     $("pfBuyBtn").addEventListener("click", () => setPfSide("BUY"));
     $("pfSellBtn").addEventListener("click", () => setPfSide("SELL"));
+
+    if ($("pfPasteToggleBtn")) {
+      $("pfPasteToggleBtn").addEventListener("click", () => {
+        const isOpen = !$("pfPasteWrap").hidden;
+        setPasteOpen(!isOpen);
+        if (!isOpen) $("pfCsvText").focus();
+      });
+    }
 
     $("pfCsvFile").addEventListener("change", async (ev) => {
       const file = ev.target.files?.[0];
@@ -1752,6 +1920,7 @@
 
     $("pfForm").addEventListener("submit", (ev) => {
       ev.preventDefault();
+      hideToast();
       refreshCsvPreview();
       const result = PF.evaluatePreflight({
         currency: $("pfCurrency").value,
@@ -1784,6 +1953,8 @@
       pfState.side = "BUY";
       $("pfBuyBtn").classList.add("active-buy");
       $("pfSellBtn").classList.remove("active-sell");
+      $("pfBuyBtn").setAttribute("aria-pressed", "true");
+      $("pfSellBtn").setAttribute("aria-pressed", "false");
       $("pfCurrency").value = "";
       $("pfTimestamp").value = "";
       $("pfCsvFile").value = "";
@@ -1798,12 +1969,20 @@
       $("pfSymbol").value = "";
       $("pfQty").value = "";
       $("pfPrice").value = "";
+      const det = $("pfLimitsDetails");
+      if (det) det.open = false;
+      const fmtDet = $("pfFormatHelp");
+      if (fmtDet) fmtDet.open = false;
+      setPasteOpen(false);
       refreshCsvPreview();
       $("pfResultBody").classList.remove("pf-result-stale");
       $("pfResultBody").innerHTML = EMPTY_RESULT_HTML;
       if ($("pfResultScope")) $("pfResultScope").textContent = DEFAULT_SCOPE_TEXT;
+      updateReadinessChecklist();
       showToast("Cleared all in-memory preflight data");
     });
+
+    updateReadinessChecklist();
   })();
 
   // Initial Load: start on Read-Only Order Preflight (zero network calls)

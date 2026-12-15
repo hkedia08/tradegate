@@ -123,10 +123,16 @@
     return safe.toFixed(decimals);
   }
 
-  function formatBreachAmount(actual, cap) {
+  function formatBreachAmount(actual, cap, currencyCode) {
     const twoDec = formatFixed(actual, 2);
-    if (twoDec !== formatFixed(cap, 2)) return twoDec;
-    return formatFixed(actual, 4);
+    if (twoDec !== formatFixed(cap, 2)) {
+      return currencyCode ? formatCurrency(actual, currencyCode) : twoDec;
+    }
+    const meta = currencyCode && CURRENCIES[currencyCode] ? CURRENCIES[currencyCode] : null;
+    const prefix = meta ? meta.symbol : "";
+    const r4 = roundDecimalHalfAway(actual, 4);
+    const safe = Object.is(r4, -0) ? 0 : r4;
+    return (safe < 0 ? "-" : "") + prefix + Math.abs(safe).toFixed(4);
   }
 
   function normHeader(raw) {
@@ -736,7 +742,7 @@
         code: "NON_POSITIVE_POST_TRADE_EQUITY",
         classification: "NEW_BREACH",
         label: "Post-Trade Equity",
-        reason: `Estimated post-trade equity (${formatFixed(equityAfter)}) is <= 0 — percentage exposure limits cannot pass.`,
+        reason: `Estimated post-trade equity (${formatCurrency(equityAfter, currency)}) is <= 0 — percentage exposure limits cannot pass.`,
       });
     }
 
@@ -748,13 +754,13 @@
           code: "INSUFFICIENT_CASH",
           classification: "NEW_BREACH",
           label: "Available Cash (Long-Only)",
-          reason: `Order + est. fees (${formatFixed(orderNotional + estimatedFee)}) exceeds available cash (${formatFixed(cashBefore)}) by ${formatFixed(shortfall)}. Margin/leverage is not supported in cash-equity preflight.`,
+          reason: `Order + est. fees (${formatCurrency(orderNotional + estimatedFee, currency)}) exceeds available cash (${formatCurrency(cashBefore, currency)}) by ${formatCurrency(shortfall, currency)}. Margin/leverage is not supported in cash-equity preflight.`,
         });
       } else {
         checksPassed.push({
           code: "CASH_SUFFICIENT",
           label: "Available Cash (Long-Only)",
-          detail: `Remaining cash after trade: ${formatFixed(cashAfter)}.`,
+          detail: `Remaining cash after trade: ${formatCurrency(cashAfter, currency)}.`,
         });
       }
     }
@@ -921,13 +927,13 @@
           code: "MAX_ORDER_NOTIONAL",
           classification: "NEW_BREACH",
           label: "Max Single-Order Notional",
-          reason: `Order notional (${formatBreachAmount(orderNotional, limOrdNotional.value)}) exceeds your ${formatFixed(limOrdNotional.value)} cap.`,
+          reason: `Order notional (${formatBreachAmount(orderNotional, limOrdNotional.value, currency)}) exceeds your ${formatCurrency(limOrdNotional.value, currency)} cap.`,
         });
       } else {
         checksPassed.push({
           code: "MAX_ORDER_NOTIONAL",
           label: "Max Single-Order Notional",
-          detail: `Order notional ${formatFixed(orderNotional)} <= ${formatFixed(limOrdNotional.value)} cap.`,
+          detail: `Order notional ${formatCurrency(orderNotional, currency)} <= ${formatCurrency(limOrdNotional.value, currency)} cap.`,
         });
       }
     } else {
@@ -988,9 +994,9 @@
       const isBelowAfter = cashAfter < minCash - EPS;
       if (isBelowAfter) {
         const deltaCash = cashAfter - cashBefore;
-        const beforeStr = formatFixed(cashBefore);
-        const afterStr = formatBreachAmount(cashAfter, minCash);
-        const minStr = formatFixed(minCash);
+        const beforeStr = formatCurrency(cashBefore, currency);
+        const afterStr = formatBreachAmount(cashAfter, minCash, currency);
+        const minStr = formatCurrency(minCash, currency);
         let classification;
         let label;
         let reason;
@@ -1013,11 +1019,11 @@
         }
         breaches.push({ code: "MIN_CASH_RESERVE", classification, label, reason });
       } else {
-        const curedNote = wasBelow ? ` — cured pre-existing shortfall (${formatFixed(cashBefore)} → ${formatFixed(cashAfter)})` : "";
+        const curedNote = wasBelow ? ` — cured pre-existing shortfall (${formatCurrency(cashBefore, currency)} → ${formatCurrency(cashAfter, currency)})` : "";
         checksPassed.push({
           code: "MIN_CASH_RESERVE",
           label: "Min Cash Reserve",
-          detail: `Post-trade cash ${formatFixed(cashAfter)} >= ${formatFixed(minCash)} reserve${curedNote}.`,
+          detail: `Post-trade cash ${formatCurrency(cashAfter, currency)} >= ${formatCurrency(minCash, currency)} reserve${curedNote}.`,
         });
       }
     } else {
@@ -1039,7 +1045,7 @@
 
     const feeAssumption =
       feeBps > 0
-        ? `Estimated fees/slippage applied at ${feeBps} bps (${estimatedFee.toFixed(2)}). Actual brokerage, STT/stamp duty, exchange/SEBI/SEC charges, and market impact may differ.`
+        ? `Estimated fees/slippage applied at ${feeBps} bps (${formatCurrency(estimatedFee, currency)}). Actual brokerage, STT/stamp duty, exchange/SEBI/SEC charges, and market impact may differ.`
         : "0 bps fees/slippage assumed — brokerage, STT/stamp duty, exchange/SEBI/SEC fees, taxes, and bid-ask slippage are NOT deducted.";
 
     return {

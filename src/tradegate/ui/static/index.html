@@ -27,7 +27,7 @@
       <div class="brand-icon" aria-hidden="true">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
           <path d="M12 2.5L4.5 5.8V11.8C4.5 16.9 7.7 20.9 12 22.3C16.3 20.9 19.5 16.9 19.5 11.8V5.8L12 2.5Z" stroke="#f5f5f7" stroke-width="1.8" stroke-linejoin="round"/>
-          <path d="M9 12.2L11.1 14.3L15.4 9.8" stroke="#30d158" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M9 12.2L11.1 14.3L15.4 9.8" stroke="#14b8a6" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
       </div>
       <div class="brand-text">
@@ -43,7 +43,7 @@
     <div class="topbar-center">
       <div class="mode-switcher" role="tablist" aria-label="TradeGate workspace mode">
         <button type="button" id="modePreflightBtn" class="active" role="tab" aria-selected="true">Order Preflight</button>
-        <button type="button" id="modeSandboxBtn" role="tab" aria-selected="false">Paper Sandbox Demo</button>
+        <button type="button" id="modeSandboxBtn" role="tab" aria-selected="false">Paper Sandbox</button>
       </div>
 
       <!-- DYNAMIC ISLAND KILL SWITCH (Paper Sandbox Demo only) -->
@@ -57,7 +57,7 @@
     <div class="topbar-right">
       <button type="button" id="themeToggleBtn" title="Switch between Dark and Light appearance" aria-label="Toggle Light/Dark theme">Light</button>
       <button type="button" id="policyBtn" data-sandbox-only="1" hidden title="Change safety limits and blocked stocks">Rules</button>
-      <button type="button" id="mcpBtn" title="Generate 1-line MCP proxy config + policy.yaml">1-Line Proxy</button>
+      <button type="button" id="mcpBtn" title="Generate 1-line MCP proxy config + policy.yaml">CLI / MCP</button>
       <button type="button" class="pill pill-green" id="auditBadge" data-sandbox-only="1" hidden title="Verify SHA-256 hash chain">SHA-256 · 0</button>
       <button type="button" id="resetBtn" data-sandbox-only="1" hidden title="Start fresh with $100,000 paper money">Reset</button>
     </div>
@@ -65,170 +65,201 @@
 
   <!-- PRIMARY VIEW: READ-ONLY CASH-EQUITY ORDER PREFLIGHT (100% IN-BROWSER) -->
   <section id="preflightView" class="preflight-view" aria-label="Read-Only Order Preflight">
-    <div class="pf-banner">
-      <div class="pf-banner-copy">
-        <div class="pf-eyebrow">
-          <span class="arena-badge">READ-ONLY ORDER PREFLIGHT</span>
-          <span class="pf-banner-title">Check a real cash-equity trade against your own holdings CSV, cash &amp; limits — 100% in-browser.</span>
-        </div>
-        <div class="pf-privacy-line">
-          <span><strong>Private:</strong> No upload, no credentials, no telemetry, no browser storage.</span>
-          <span class="arena-sep">·</span>
-          <span><strong>Informational only:</strong> Does not submit orders or enforce limits at your broker.</span>
-        </div>
+    <div class="pf-intro">
+      <div class="pf-intro-copy">
+        <h1 class="pf-title">Check a trade before you place it</h1>
+        <p class="pf-subtitle">
+          Private in-browser check — zero upload or storage. <strong>Informational only</strong>; no orders are sent or enforced.
+        </p>
       </div>
-      <div class="pf-banner-actions">
-        <button type="button" id="pfClearBtn" title="Erase all entered holdings, cash, limits, and trade inputs from memory">Clear All Data</button>
-        <button type="button" id="pfSwitchSandboxBtn" title="Open the separate Paper Sandbox Demo">Paper Sandbox Demo &rarr;</button>
+      <div class="pf-intro-actions">
+        <button type="button" id="pfClearBtn" class="pf-ghost-btn" title="Erase all entered holdings, cash, limits, and trade inputs from memory">Clear All</button>
       </div>
     </div>
 
     <div class="pf-grid">
-      <!-- LEFT: INPUTS -->
+      <!-- LEFT: COMPACT UNIFIED PREFLIGHT FORM -->
       <div class="pf-col">
-        <!-- STEP 1: HOLDINGS CSV & CURRENCY -->
-        <div class="card">
-          <div class="card-hdr">
-            <span class="card-title">1. Real Cash-Equity Holdings CSV</span>
-            <span class="card-meta mono" id="pfCsvMeta">No CSV loaded</span>
-          </div>
-          <div class="card-body pf-stack">
-            <div class="form-row">
-              <div class="field">
-                <label for="pfCurrency">Snapshot Currency (required)</label>
-                <select id="pfCurrency" required>
-                  <option value="">Select currency…</option>
-                  <option value="INR">INR (₹) — Indian Cash Equities</option>
-                  <option value="USD">USD ($) — U.S. Cash Equities</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="pfTimestamp">Snapshot Timestamp (optional)</label>
-                <input id="pfTimestamp" type="datetime-local" title="When your broker/Trading Desk CSV was exported">
-              </div>
+        <form id="pfForm" class="card pf-form-card" novalidate>
+          <!-- SECTION 1: HOLDINGS CSV -->
+          <div class="pf-section">
+            <div class="pf-section-hdr">
+              <span class="pf-step-title"><span class="pf-step-num">1</span> Holdings Snapshot</span>
+              <span class="pf-meta-pill mono" id="pfCsvMeta">No CSV loaded</span>
             </div>
 
-            <div class="pf-file-row">
+            <div class="pf-source-actions">
               <label class="pf-file-label" for="pfCsvFile">
-                <span>Upload .csv File</span>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path d="M12 16V4m0 0l-4 4m4-4l4 4M4 17v2a1 1 0 001 1h14a1 1 0 001-1v-2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+                <span>Choose CSV File</span>
                 <input id="pfCsvFile" type="file" accept=".csv,text/csv">
               </label>
-              <span class="pf-file-hint">Supports Trading Desk (<code class="mono">symbol,quantity,average_price,last_price</code>) &amp; Zerodha Kite (<code class="mono">Instrument,Qty.,Avg. cost,LTP</code>). Long-only cash equities.</span>
+              <button type="button" class="pf-paste-toggle" id="pfPasteToggleBtn" aria-expanded="false" aria-controls="pfPasteWrap">
+                Paste CSV
+              </button>
             </div>
 
-            <div class="field">
-              <label for="pfCsvText">Or Paste Holdings CSV Directly (processed locally in memory)</label>
-              <textarea id="pfCsvText" class="pf-textarea mono" rows="5" spellcheck="false" placeholder="symbol,quantity,average_price,last_price&#10;INFY,20,1450.00,1500.00&#10;HDFCBANK,15,1600.00,1650.00"></textarea>
+            <details class="pf-format-help" id="pfFormatHelp">
+              <summary class="pf-format-summary">Supported CSV formats (Trading Desk &amp; Zerodha Kite)</summary>
+              <div class="pf-format-body">
+                <span>Trading Desk: <code class="mono">symbol,quantity,average_price,last_price</code></span>
+                <span>Zerodha Kite: <code class="mono">Instrument,Qty.,Avg. cost,LTP</code></span>
+              </div>
+            </details>
+
+            <div class="field pf-paste-wrap" id="pfPasteWrap" hidden>
+              <label for="pfCsvText">Paste holdings CSV rows (stays in browser memory)</label>
+              <textarea id="pfCsvText" class="pf-textarea mono" rows="3" spellcheck="false" placeholder="symbol,quantity,average_price,last_price&#10;INFY,20,1450.00,1500.00"></textarea>
             </div>
 
             <div id="pfCsvDiagnostics" class="pf-diag" hidden></div>
-          </div>
-        </div>
 
-        <!-- STEP 2: AVAILABLE CASH & USER-SUPPLIED LIMITS -->
-        <div class="card">
-          <div class="card-hdr">
-            <span class="card-title">2. Available Cash &amp; Your Limits</span>
-            <span class="card-meta">Blank limits remain unchecked (never invented)</span>
-          </div>
-          <div class="card-body pf-stack">
             <div class="form-row">
               <div class="field">
-                <label for="pfCash">Available Cash (required, &ge; 0)</label>
-                <input id="pfCash" type="number" min="0" step="0.01" placeholder="Enter your actual cash balance">
+                <label for="pfCurrency">Currency <span class="pf-req">*</span></label>
+                <select id="pfCurrency" required>
+                  <option value="">INR / USD…</option>
+                  <option value="INR">INR (₹)</option>
+                  <option value="USD">USD ($)</option>
+                </select>
               </div>
               <div class="field">
-                <label for="pfFeeBps">Est. Fees / Slippage (bps, optional)</label>
-                <input id="pfFeeBps" type="number" min="0" max="1000" step="0.1" placeholder="0 (not deducted if blank)">
-              </div>
-            </div>
-
-            <div class="pf-limits-grid">
-              <div class="field">
-                <label for="pfLimPosPct">Max Single-Position (%)</label>
-                <input id="pfLimPosPct" type="number" min="0.01" max="100" step="0.1" placeholder="Optional">
-              </div>
-              <div class="field">
-                <label for="pfLimOrdPct">Max Single-Order (% Equity)</label>
-                <input id="pfLimOrdPct" type="number" min="0.01" max="100" step="0.1" placeholder="Optional">
-              </div>
-              <div class="field">
-                <label for="pfLimOrdNotional">Max Single-Order Notional</label>
-                <input id="pfLimOrdNotional" type="number" min="0.01" step="0.01" placeholder="Optional">
-              </div>
-              <div class="field">
-                <label for="pfLimGrossPct">Max Total Invested (%)</label>
-                <input id="pfLimGrossPct" type="number" min="0.01" max="100" step="0.1" placeholder="Optional">
-              </div>
-              <div class="field">
-                <label for="pfLimMinCash">Min Cash Reserve</label>
-                <input id="pfLimMinCash" type="number" min="0" step="0.01" placeholder="Optional">
+                <label for="pfCash">Available Cash <span class="pf-req">*</span></label>
+                <input id="pfCash" type="number" min="0" step="0.01" placeholder="0.00">
               </div>
             </div>
           </div>
-        </div>
 
-        <!-- STEP 3: PROPOSED TRADE -->
-        <div class="card">
-          <div class="card-hdr">
-            <span class="card-title">3. Proposed Cash-Equity Trade</span>
-            <span class="card-meta">Read-only check · no order sent</span>
-          </div>
-          <form id="pfForm" class="card-body pf-stack" novalidate>
+          <!-- SECTION 2: PROPOSED TRADE -->
+          <div class="pf-section">
+            <div class="pf-section-hdr">
+              <span class="pf-step-title"><span class="pf-step-num">2</span> Proposed Trade</span>
+              <span class="pf-meta-muted">Long-only cash equity</span>
+            </div>
+
             <div class="form-row">
               <div class="field">
-                <label>Side</label>
-                <div class="segmented">
-                  <button type="button" id="pfBuyBtn" class="active-buy">Buy</button>
-                  <button type="button" id="pfSellBtn">Sell</button>
+                <label id="pfSideLabel">Side</label>
+                <div class="segmented" role="group" aria-labelledby="pfSideLabel">
+                  <button type="button" id="pfBuyBtn" class="active-buy" aria-pressed="true">Buy</button>
+                  <button type="button" id="pfSellBtn" aria-pressed="false">Sell</button>
                 </div>
               </div>
               <div class="field">
-                <label for="pfSymbol">Symbol</label>
-                <input id="pfSymbol" type="text" list="pfSymbolList" placeholder="e.g. INFY or AAPL" autocomplete="off">
+                <label for="pfSymbol">Symbol <span class="pf-req">*</span></label>
+                <input id="pfSymbol" type="text" list="pfSymbolList" placeholder="INFY / AAPL" autocomplete="off">
                 <datalist id="pfSymbolList"></datalist>
               </div>
             </div>
 
             <div class="form-row">
               <div class="field">
-                <label for="pfQty">Quantity (shares)</label>
-                <input id="pfQty" type="number" min="0" step="any" placeholder="Enter shares">
+                <label for="pfQty">Quantity <span class="pf-req">*</span></label>
+                <input id="pfQty" type="number" min="0" step="any" placeholder="Shares">
               </div>
               <div class="field">
                 <label for="pfPrice">
-                  Reference / Limit Price
+                  Limit / Ref Price <span class="pf-req">*</span>
                   <button type="button" class="pf-inline-link" id="pfUseLtpBtn" hidden>Use CSV LTP</button>
                 </label>
-                <input id="pfPrice" type="number" min="0.0001" step="any" placeholder="Enter your reference price">
+                <input id="pfPrice" type="number" min="0.0001" step="any" placeholder="Price">
               </div>
             </div>
+          </div>
 
-            <div class="pf-submit-row">
-              <button type="submit" class="btn-white btn-lg" id="pfRunBtn">Run Read-Only Preflight</button>
+          <!-- SECTION 3: PROGRESSIVE DISCLOSURE FOR OPTIONAL LIMITS & SNAPSHOT DETAILS -->
+          <details class="pf-details" id="pfLimitsDetails">
+            <summary class="pf-details-summary">
+              <span class="pf-details-left">
+                <span class="pf-step-num pf-step-opt">3</span>
+                <span class="pf-details-title">Optional Limits &amp; Details</span>
+              </span>
+              <span class="pf-limits-badge mono" id="pfLimitsSummaryBadge">0 / 5 active</span>
+            </summary>
+            <div class="pf-details-body">
+              <p class="pf-details-note">Blank limits remain unchecked — TradeGate never invents default caps, fees, or timestamps.</p>
+              <div class="pf-limits-grid">
+                <div class="field">
+                  <label for="pfLimPosPct">Max Single-Position (%)</label>
+                  <input id="pfLimPosPct" type="number" min="0.01" max="100" step="0.1" placeholder="Unchecked">
+                </div>
+                <div class="field">
+                  <label for="pfLimOrdPct">Max Single-Order (% Equity)</label>
+                  <input id="pfLimOrdPct" type="number" min="0.01" max="100" step="0.1" placeholder="Unchecked">
+                </div>
+                <div class="field">
+                  <label for="pfLimOrdNotional">Max Single-Order Notional</label>
+                  <input id="pfLimOrdNotional" type="number" min="0.01" step="0.01" placeholder="Unchecked">
+                </div>
+                <div class="field">
+                  <label for="pfLimGrossPct">Max Total Invested (%)</label>
+                  <input id="pfLimGrossPct" type="number" min="0.01" max="100" step="0.1" placeholder="Unchecked">
+                </div>
+                <div class="field">
+                  <label for="pfLimMinCash">Min Cash Reserve</label>
+                  <input id="pfLimMinCash" type="number" min="0" step="0.01" placeholder="Unchecked">
+                </div>
+                <div class="field">
+                  <label for="pfFeeBps">Est. Fees / Slippage (bps)</label>
+                  <input id="pfFeeBps" type="number" min="0" max="1000" step="0.1" placeholder="0 (not deducted)">
+                </div>
+              </div>
+              <div class="field">
+                <label for="pfTimestamp">Snapshot Timestamp (optional — flags stale CSVs)</label>
+                <input id="pfTimestamp" type="datetime-local" title="When your broker/Trading Desk CSV was exported">
+              </div>
             </div>
-          </form>
-        </div>
+          </details>
+
+          <!-- PRIMARY ACTION -->
+          <div class="pf-submit-bar">
+            <button type="submit" class="pf-primary-btn" id="pfRunBtn">Run Read-Only Preflight</button>
+          </div>
+        </form>
       </div>
 
-      <!-- RIGHT: INFORMATIONAL PREFLIGHT OUTPUT -->
+      <!-- RIGHT: GUIDED DECISION & INFORMATIONAL PREFLIGHT OUTPUT -->
       <div class="pf-col">
         <div class="card pf-output-card">
           <div class="card-hdr">
-            <span class="card-title">Informational Preflight Result</span>
-            <span class="card-meta mono" id="pfResultScope">In-Browser · Not Enforced at Broker</span>
+            <span class="card-title">Preflight Decision</span>
+            <span class="card-meta mono" id="pfResultScope">In-Browser · Not Enforced</span>
           </div>
           <div class="card-body pf-stack" id="pfResultBody">
-            <div class="pf-empty">
-              <h2>Bring your real holdings CSV to check a trade before you place it.</h2>
-              <p>
-                Upload or paste a cash-equity holdings CSV from Trading Desk or Zerodha Kite, select <strong>INR</strong> or <strong>USD</strong>, enter your available cash, optional limits, and proposed trade.
-              </p>
-              <ul class="pf-empty-list">
-                <li><strong>100% client-side:</strong> holdings, cash, and trades never leave your browser and are never saved to disk or browser storage.</li>
-                <li><strong>Zero invented numbers:</strong> TradeGate never fills in fake holdings, market prices, cash balances, or default risk limits.</li>
-                <li><strong>Informational check only:</strong> shows exact before/after exposure, cash impact, and limit breaches — does not submit or block orders at your broker.</li>
-              </ul>
+            <div class="pf-empty" id="pfEmptyGuide">
+              <div class="pf-readiness" aria-label="Preflight readiness checklist">
+                <div class="pf-section-title">Setup Readiness</div>
+                <ul class="pf-checklist" id="pfReadinessList">
+                  <li class="pf-check-row" id="pfChkCsv"><span class="pf-chk-dot"></span><span><strong>Holdings CSV</strong> — Choose a local file or paste rows</span></li>
+                  <li class="pf-check-row" id="pfChkCurrency"><span class="pf-chk-dot"></span><span><strong>Currency</strong> — Select explicit INR (₹) or USD ($)</span></li>
+                  <li class="pf-check-row" id="pfChkCash"><span class="pf-chk-dot"></span><span><strong>Available Cash</strong> — Enter your actual cash balance (&ge; 0)</span></li>
+                  <li class="pf-check-row" id="pfChkTrade"><span class="pf-chk-dot"></span><span><strong>Proposed Trade</strong> — Enter symbol, quantity, and reference price</span></li>
+                  <li class="pf-check-row pf-check-opt" id="pfChkLimits"><span class="pf-chk-dot"></span><span><strong>Optional Limits</strong> — 0 of 5 active (expand Step 3 to check caps)</span></li>
+                </ul>
+              </div>
+
+              <div class="pf-scope-grid">
+                <div class="pf-scope-box">
+                  <div class="pf-scope-title">Checked Locally</div>
+                  <ul>
+                    <li>Before/after cash, equity &amp; gross exposure</li>
+                    <li>Every remaining holding vs. single-position cap</li>
+                    <li>Long-only sell &amp; cash sufficiency bounds</li>
+                    <li>Duplicate symbols, currency &amp; lookalike checks</li>
+                  </ul>
+                </div>
+                <div class="pf-scope-box">
+                  <div class="pf-scope-title">Not Checked / Not Enforced</div>
+                  <ul>
+                    <li>No broker login, order routing, or live blocking</li>
+                    <li>Open/pending orders &amp; unsettled T+1/T+2 funds</li>
+                    <li>Margin, pledged collateral &amp; circuit limits</li>
+                    <li>Live quotes, bid-ask spread &amp; actual taxes</li>
+                  </ul>
+                </div>
+              </div>
             </div>
           </div>
         </div>

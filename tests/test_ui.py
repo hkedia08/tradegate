@@ -691,6 +691,11 @@ def test_ui_primary_read_only_order_preflight_entry_and_asset(ui_server: tuple[s
     assert "symbol,quantity,average_price,last_price" in html
     assert "Instrument,Qty.,Avg. cost,LTP" in html
     assert "Informational only" in html
+    assert 'id="pfPasteToggleBtn"' in html
+    assert 'id="pfPasteWrap" hidden' in html
+    assert 'id="pfFormatHelp"' in html
+    assert 'id="pfLimitsDetails"' in html
+    assert 'id="pfReadinessList"' in html
 
     status, pf_js, pf_hdrs = _http_request_full(base_url, "GET", "/assets/preflight.js")
     assert status == 200
