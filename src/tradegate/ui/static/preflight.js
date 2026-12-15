@@ -38,6 +38,45 @@
   const NON_EQUITY_RE =
     /(\d{2}[A-Z]{3}\d*(CE|PE|FUT)$|\b(FUT|PERP|SWAP)\b|-(USD|USDT|USDC|PERP)$|\d{6}[CP]\d{5,})/i;
 
+  // Strict ASCII symbol validation BEFORE any case folding so Unicode lookalikes
+  // (e.g. U+017F 'ſ' -> 'S', U+212A 'K' -> 'K', Cyrillic homoglyphs) are rejected.
+  const ASCII_PRINTABLE_RE = /^[\x20-\x7E]+$/;
+  const VALID_SYMBOL_RAW_RE = /^[A-Za-z0-9][A-Za-z0-9.&_-]{0,31}$/;
+
+  function normalizeEquitySymbol(raw) {
+    const trimmed = String(raw ?? "").trim();
+    if (!trimmed) {
+      return { ok: false, empty: true, symbol: "", error: "missing symbol / instrument name." };
+    }
+    if (!ASCII_PRINTABLE_RE.test(trimmed)) {
+      return {
+        ok: false,
+        empty: false,
+        symbol: "",
+        error: `contains non-ASCII or lookalike characters (${JSON.stringify(trimmed)}). Only standard ASCII equity symbols are allowed.`,
+      };
+    }
+    if (!VALID_SYMBOL_RAW_RE.test(trimmed)) {
+      return {
+        ok: false,
+        empty: false,
+        symbol: "",
+        error: `invalid symbol format (${JSON.stringify(trimmed)}). Use standard ASCII ticker characters (A-Z, 0-9, ., -, &, _).`,
+      };
+    }
+    return { ok: true, empty: false, symbol: trimmed.toUpperCase(), error: null };
+  }
+
+  function formatQty(val) {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return "--";
+    if (Math.abs(n) <= 1e-12) return "0";
+    if (Number.isInteger(n)) return n.toLocaleString("en-US");
+    const fixed8 = n.toFixed(8).replace(/\.?0+$/, "");
+    if (fixed8 !== "0" && fixed8 !== "-0") return fixed8;
+    return n.toPrecision(4).replace(/\.?0+(?=e|$)/, "");
+  }
+
   function roundDecimalHalfAway(value, decimals = 2) {
     const n = Number(value);
     if (!Number.isFinite(n)) return NaN;
@@ -282,13 +321,12 @@
 
     for (let i = 1; i < nonEmptyRows.length; i++) {
       const { line, cells } = nonEmptyRows[i];
-      const rawSym = String(cells[colIndex.symbol] ?? "").trim();
-      const sym = rawSym.toUpperCase();
-
-      if (!sym) {
-        errors.push(`Row ${line}: missing symbol / instrument name.`);
+      const symRes = normalizeEquitySymbol(cells[colIndex.symbol]);
+      if (!symRes.ok) {
+        errors.push(`Row ${line}: ${symRes.error}`);
         continue;
       }
+      const sym = symRes.symbol;
 
       // Track duplicate symbols (fail-closed: never silently overwrite or merge)
       if (seenSymbols.has(sym)) {
@@ -498,13 +536,19 @@
       blockers.push("Select proposed trade side (BUY or SELL).");
     }
 
-    const symbol = String(input?.trade?.symbol ?? "").trim().toUpperCase();
-    if (!symbol) {
-      blockers.push("Enter a proposed trade symbol.");
-    } else if (NON_EQUITY_RE.test(symbol)) {
+    const tradeSymRes = normalizeEquitySymbol(input?.trade?.symbol);
+    let symbol = "";
+    if (!tradeSymRes.ok) {
       blockers.push(
-        `Proposed symbol "${symbol}" looks like a derivative/F&O/crypto instrument. Bounded to long-only cash equities.`
+        tradeSymRes.empty ? "Enter a proposed trade symbol." : `Proposed symbol ${tradeSymRes.error}`
       );
+    } else {
+      symbol = tradeSymRes.symbol;
+      if (NON_EQUITY_RE.test(symbol)) {
+        blockers.push(
+          `Proposed symbol "${symbol}" looks like a derivative/F&O/crypto instrument. Bounded to long-only cash equities.`
+        );
+      }
     }
 
     const qtyParsed = parseOptionalNumber(input?.trade?.quantity, "Proposed quantity", {
@@ -629,7 +673,7 @@
         symbol,
         classification: "NEW_BREACH",
         label: "Long-Only Sell Bound",
-        reason: `Proposed SELL of ${tradeQty} ${symbol} exceeds held quantity (${symQtyBefore}). Short selling is outside supported long-only cash equities; post-trade exposure and cash impact are omitted.`,
+        reason: `Proposed SELL of ${formatQty(tradeQty)} ${symbol} exceeds held quantity (${formatQty(symQtyBefore)}). Short selling is outside supported long-only cash equities; post-trade exposure and cash impact are omitted.`,
       });
       return {
         status: "BREACH",
@@ -679,7 +723,7 @@
       checksPassed.push({
         code: "LONG_ONLY_SELL_OK",
         label: "Long-Only Sell Bound",
-        detail: `Selling ${tradeQty} of ${symQtyBefore} held ${symbol} (${symQtyAfter} remaining).`,
+        detail: `Selling ${formatQty(tradeQty)} of ${formatQty(symQtyBefore)} held ${symbol} (${formatQty(symQtyAfter)} remaining).`,
       });
     }
 
@@ -1055,6 +1099,7 @@
 
   const api = {
     CURRENCIES,
+    normalizeEquitySymbol,
     parseHoldingsCsv,
     evaluatePreflight,
     evaluateFreshness,
@@ -1062,6 +1107,7 @@
     formatPct,
     formatPctSigned,
     formatFixed,
+    formatQty,
     roundDecimalHalfAway,
   };
 

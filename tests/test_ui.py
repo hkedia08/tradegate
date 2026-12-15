@@ -895,8 +895,106 @@ assert.strictEqual(rNegEq.status, "BREACH");
 assert.ok(rNegEq.breaches.some((b) => b.code === "NON_POSITIVE_POST_TRADE_EQUITY"));
 assert.ok(!rNegEq.checksPassed.some((c) => c.code === "MAX_POSITION_WEIGHT" || c.code === "MAX_GROSS_EXPOSURE"));
 
+// 13. Non-ASCII lookalikes (U+017F, U+212A, U+0410) rejected BEFORE uppercase
+for (const badSym of ["\\u017fPY", "\\u212aO", "\\u0410APL"]) {{
+  const norm = pf.normalizeEquitySymbol(badSym);
+  assert.strictEqual(norm.ok, false, `Expected reject for ${{badSym}}`);
+  assert.ok(norm.error.includes("non-ASCII"));
+
+  const badCsv = `symbol,quantity,average_price,last_price\\n${{badSym}},1,100,100\\n`;
+  const parsedBad = pf.parseHoldingsCsv(badCsv, "USD");
+  assert.strictEqual(parsedBad.ok, false);
+  assert.strictEqual(parsedBad.holdings.length, 0);
+
+  const evalBadCsv = pf.evaluatePreflight({{
+    currency: "USD",
+    csvText: badCsv,
+    availableCash: "1000",
+    limits: {{ maxPositionWeightPct: "50" }},
+    trade: {{ side: "BUY", symbol: "SPY", quantity: "1", price: "100" }},
+  }});
+  assert.strictEqual(evalBadCsv.status, "CANNOT_EVALUATE");
+  assert.ok(evalBadCsv.blockers.some((b) => b.includes("non-ASCII")));
+
+  const evalBadTrade = pf.evaluatePreflight({{
+    currency: "USD",
+    csvText: "symbol,quantity,average_price,last_price\\nSPY,1,100,100\\n",
+    availableCash: "1000",
+    limits: {{ maxPositionWeightPct: "50" }},
+    trade: {{ side: "BUY", symbol: badSym, quantity: "1", price: "100" }},
+  }});
+  assert.strictEqual(evalBadTrade.status, "CANNOT_EVALUATE");
+  assert.ok(evalBadTrade.blockers.some((b) => b.includes("Proposed symbol") && b.includes("non-ASCII")));
+}}
+
+// Valid ASCII symbols with ., -, &, lowercase, and Desk 25/32-char symbols normalize cleanly; 33-char rejected
+assert.strictEqual(pf.normalizeEquitySymbol("m&m").symbol, "M&M");
+assert.strictEqual(pf.normalizeEquitySymbol("brk.b").symbol, "BRK.B");
+assert.strictEqual(pf.normalizeEquitySymbol("bf-b").symbol, "BF-B");
+
+const sym25 = "ABCDEFGHIJKLMNOPQRSTUVWXY";
+const sym32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ123456";
+const sym33 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567";
+assert.strictEqual(pf.normalizeEquitySymbol(sym25).ok, true);
+assert.strictEqual(pf.normalizeEquitySymbol(sym32).ok, true);
+assert.strictEqual(pf.normalizeEquitySymbol(sym33).ok, false);
+
+for (const longSym of [sym25, sym32]) {{
+  const longCsv = `symbol,quantity,average_price,last_price\\n${{longSym}},1,100,100\\n`;
+  const rLong = pf.evaluatePreflight({{
+    currency: "USD",
+    csvText: longCsv,
+    availableCash: "1000",
+    limits: {{ maxPositionWeightPct: "50" }},
+    trade: {{ side: "BUY", symbol: longSym, quantity: "1", price: "100" }},
+  }});
+  assert.strictEqual(rLong.status, "WITHIN_LIMITS", `Expected pass for ${{longSym.length}}-char symbol`);
+  assert.strictEqual(rLong.metrics.symbol, longSym);
+}}
+
+const csv33 = `symbol,quantity,average_price,last_price\\n${{sym33}},1,100,100\\n`;
+assert.strictEqual(pf.parseHoldingsCsv(csv33, "USD").ok, false);
+const r33Trade = pf.evaluatePreflight({{
+  currency: "USD",
+  csvText: `symbol,quantity,average_price,last_price\\n${{sym32}},1,100,100\\n`,
+  availableCash: "1000",
+  limits: {{ maxPositionWeightPct: "50" }},
+  trade: {{ side: "BUY", symbol: sym33, quantity: "1", price: "100" }},
+}});
+assert.strictEqual(r33Trade.status, "CANNOT_EVALUATE");
+
+// 14. Supported quantities up to 8 decimals never display as "0"
+assert.strictEqual(pf.formatQty(0.00000001), "0.00000001");
+assert.strictEqual(pf.formatQty(0.0000001), "0.0000001");
+assert.strictEqual(pf.formatQty(0.12345678), "0.12345678");
+assert.strictEqual(pf.formatQty(0.00000001 + 0.00000002), "0.00000003");
+assert.strictEqual(pf.formatQty(0), "0");
+assert.strictEqual(pf.formatQty(1e-9), "1e-9");
+
 console.log("PREFLIGHT_REGRESSION_OK");
 """
     proc = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603
     assert proc.returncode == 0, f"Node regression failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "PREFLIGHT_REGRESSION_OK" in proc.stdout
+
+
+def test_ui_api_rejects_non_ascii_lookalike_symbols(ui_server: tuple[str, Path]) -> None:
+    base_url, _ = ui_server
+
+    status, err = _http_request(
+        base_url,
+        "POST",
+        "/api/order",
+        {"action": "check", "symbol": "\u017fPY", "side": "BUY", "quantity": 1},
+    )
+    assert status == 400
+    assert "ascii" in err["error"].lower()
+
+    status, err_pol = _http_request(
+        base_url,
+        "POST",
+        "/api/policy",
+        {"blocked_symbols": "\u017fPY"},
+    )
+    assert status == 400
+    assert "ascii" in err_pol["error"].lower()

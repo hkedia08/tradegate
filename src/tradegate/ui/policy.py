@@ -99,13 +99,16 @@ class PolicySettings(_StrictSchema):
     @classmethod
     def _parse_blocked(cls, value: Any) -> tuple[str, ...]:
         if isinstance(value, str):
-            items = [part.strip().upper() for part in value.split(",") if part.strip()]
+            raw_items = [part.strip() for part in value.split(",") if part.strip()]
         elif isinstance(value, (list, tuple)):
-            items = [str(part).strip().upper() for part in value if str(part).strip()]
+            raw_items = [str(part).strip() for part in value if str(part).strip()]
         else:
             raise ValueError("blocked_symbols must be a list of ticker symbols or comma-separated string")
         deduped: list[str] = []
-        for sym in items:
+        for raw_sym in raw_items:
+            if not raw_sym.isascii():
+                raise ValueError(f"invalid non-ASCII blocked symbol: {raw_sym!r}")
+            sym = raw_sym.upper()
             if not SYMBOL_RE.match(sym):
                 raise ValueError(f"invalid blocked symbol: {sym!r}")
             if sym not in deduped:
@@ -163,8 +166,11 @@ class OrderRequest(_StrictSchema):
     @field_validator("symbol", mode="before")
     @classmethod
     def _norm_symbol(cls, value: Any) -> str:
-        sym = str(value).strip().upper()
-        if not sym or not SYMBOL_RE.match(sym):
+        raw = str(value).strip()
+        if not raw or not raw.isascii():
+            raise ValueError("valid ASCII symbol is required")
+        sym = raw.upper()
+        if not SYMBOL_RE.match(sym):
             raise ValueError("valid symbol is required")
         return sym
 

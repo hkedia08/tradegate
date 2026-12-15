@@ -1361,9 +1361,7 @@
     }
 
     function fmtQty(val) {
-      const n = Number(val);
-      if (!Number.isFinite(n)) return "--";
-      return Number.isInteger(n) ? n.toLocaleString("en-US") : n.toFixed(6).replace(/\.?0+$/, "");
+      return PF.formatQty(val);
     }
 
     function markResultStale() {
@@ -1387,9 +1385,14 @@
     function updateLtpHint() {
       const btn = $("pfUseLtpBtn");
       if (!btn) return;
-      const sym = String($("pfSymbol").value || "").trim().toUpperCase();
+      const symRes = PF.normalizeEquitySymbol($("pfSymbol").value);
+      if (!symRes.ok) {
+        btn.hidden = true;
+        delete btn.dataset.ltp;
+        return;
+      }
       const holdings = pfState.csvResult?.holdings || [];
-      const match = holdings.find((h) => h.symbol === sym);
+      const match = holdings.find((h) => h.symbol === symRes.symbol);
       if (match) {
         btn.hidden = false;
         btn.textContent = `Use CSV LTP (${match.last_price})`;
