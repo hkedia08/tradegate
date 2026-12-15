@@ -34,34 +34,216 @@
         <span class="brand-name">TRADEGATE</span>
         <span class="brand-sub">EXECUTION FIREWALL</span>
       </div>
-      <span class="mode-chip">
+      <span class="mode-chip" id="topModeChip" title="100% in-browser read-only preflight — no uploads, no storage, no broker access">
         <span class="status-dot dot-green" id="brandDot" style="width:7px;height:7px;"></span>
-        Safe Paper Mode
+        <span id="topModeLabel">In-Browser · Read-Only</span>
       </span>
     </div>
 
-    <!-- DYNAMIC ISLAND KILL SWITCH -->
-    <div class="ks-island" id="ksBanner" title="Emergency Stop Status">
-      <span class="status-dot dot-green" id="ksDot"></span>
-      <span class="ks-label" id="ksLabel">Protection On · Ready</span>
-      <button type="button" class="ks-btn" id="ksActionBtn">Emergency Stop</button>
+    <div class="topbar-center">
+      <div class="mode-switcher" role="tablist" aria-label="TradeGate workspace mode">
+        <button type="button" id="modePreflightBtn" class="active" role="tab" aria-selected="true">Order Preflight</button>
+        <button type="button" id="modeSandboxBtn" role="tab" aria-selected="false">Paper Sandbox Demo</button>
+      </div>
+
+      <!-- DYNAMIC ISLAND KILL SWITCH (Paper Sandbox Demo only) -->
+      <div class="ks-island" id="ksBanner" data-sandbox-only="1" hidden title="Emergency Stop Status">
+        <span class="status-dot dot-green" id="ksDot"></span>
+        <span class="ks-label" id="ksLabel">Protection On · Ready</span>
+        <button type="button" class="ks-btn" id="ksActionBtn">Emergency Stop</button>
+      </div>
     </div>
 
     <div class="topbar-right">
       <button type="button" id="themeToggleBtn" title="Switch between Dark and Light appearance" aria-label="Toggle Light/Dark theme">Light</button>
-      <button type="button" id="policyBtn" title="Change safety limits and blocked stocks">Rules</button>
+      <button type="button" id="policyBtn" data-sandbox-only="1" hidden title="Change safety limits and blocked stocks">Rules</button>
       <button type="button" id="mcpBtn" title="Generate 1-line MCP proxy config + policy.yaml">1-Line Proxy</button>
-      <button type="button" class="pill pill-green" id="auditBadge" title="Verify SHA-256 hash chain">SHA-256 · 0</button>
-      <button type="button" id="resetBtn" title="Start fresh with $100,000 paper money">Reset</button>
+      <button type="button" class="pill pill-green" id="auditBadge" data-sandbox-only="1" hidden title="Verify SHA-256 hash chain">SHA-256 · 0</button>
+      <button type="button" id="resetBtn" data-sandbox-only="1" hidden title="Start fresh with $100,000 paper money">Reset</button>
     </div>
   </header>
 
+  <!-- PRIMARY VIEW: READ-ONLY CASH-EQUITY ORDER PREFLIGHT (100% IN-BROWSER) -->
+  <section id="preflightView" class="preflight-view" aria-label="Read-Only Order Preflight">
+    <div class="pf-banner">
+      <div class="pf-banner-copy">
+        <div class="pf-eyebrow">
+          <span class="arena-badge">READ-ONLY ORDER PREFLIGHT</span>
+          <span class="pf-banner-title">Check a real cash-equity trade against your own holdings CSV, cash &amp; limits — 100% in-browser.</span>
+        </div>
+        <div class="pf-privacy-line">
+          <span><strong>Private:</strong> No upload, no credentials, no telemetry, no browser storage.</span>
+          <span class="arena-sep">·</span>
+          <span><strong>Informational only:</strong> Does not submit orders or enforce limits at your broker.</span>
+        </div>
+      </div>
+      <div class="pf-banner-actions">
+        <button type="button" id="pfClearBtn" title="Erase all entered holdings, cash, limits, and trade inputs from memory">Clear All Data</button>
+        <button type="button" id="pfSwitchSandboxBtn" title="Open the separate Paper Sandbox Demo">Paper Sandbox Demo &rarr;</button>
+      </div>
+    </div>
+
+    <div class="pf-grid">
+      <!-- LEFT: INPUTS -->
+      <div class="pf-col">
+        <!-- STEP 1: HOLDINGS CSV & CURRENCY -->
+        <div class="card">
+          <div class="card-hdr">
+            <span class="card-title">1. Real Cash-Equity Holdings CSV</span>
+            <span class="card-meta mono" id="pfCsvMeta">No CSV loaded</span>
+          </div>
+          <div class="card-body pf-stack">
+            <div class="form-row">
+              <div class="field">
+                <label for="pfCurrency">Snapshot Currency (required)</label>
+                <select id="pfCurrency" required>
+                  <option value="">Select currency…</option>
+                  <option value="INR">INR (₹) — Indian Cash Equities</option>
+                  <option value="USD">USD ($) — U.S. Cash Equities</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="pfTimestamp">Snapshot Timestamp (optional)</label>
+                <input id="pfTimestamp" type="datetime-local" title="When your broker/Trading Desk CSV was exported">
+              </div>
+            </div>
+
+            <div class="pf-file-row">
+              <label class="pf-file-label" for="pfCsvFile">
+                <span>Upload .csv File</span>
+                <input id="pfCsvFile" type="file" accept=".csv,text/csv">
+              </label>
+              <span class="pf-file-hint">Supports Trading Desk (<code class="mono">symbol,quantity,average_price,last_price</code>) &amp; Zerodha Kite (<code class="mono">Instrument,Qty.,Avg. cost,LTP</code>). Long-only cash equities.</span>
+            </div>
+
+            <div class="field">
+              <label for="pfCsvText">Or Paste Holdings CSV Directly (processed locally in memory)</label>
+              <textarea id="pfCsvText" class="pf-textarea mono" rows="5" spellcheck="false" placeholder="symbol,quantity,average_price,last_price&#10;INFY,20,1450.00,1500.00&#10;HDFCBANK,15,1600.00,1650.00"></textarea>
+            </div>
+
+            <div id="pfCsvDiagnostics" class="pf-diag" hidden></div>
+          </div>
+        </div>
+
+        <!-- STEP 2: AVAILABLE CASH & USER-SUPPLIED LIMITS -->
+        <div class="card">
+          <div class="card-hdr">
+            <span class="card-title">2. Available Cash &amp; Your Limits</span>
+            <span class="card-meta">Blank limits remain unchecked (never invented)</span>
+          </div>
+          <div class="card-body pf-stack">
+            <div class="form-row">
+              <div class="field">
+                <label for="pfCash">Available Cash (required, &ge; 0)</label>
+                <input id="pfCash" type="number" min="0" step="0.01" placeholder="Enter your actual cash balance">
+              </div>
+              <div class="field">
+                <label for="pfFeeBps">Est. Fees / Slippage (bps, optional)</label>
+                <input id="pfFeeBps" type="number" min="0" max="1000" step="0.1" placeholder="0 (not deducted if blank)">
+              </div>
+            </div>
+
+            <div class="pf-limits-grid">
+              <div class="field">
+                <label for="pfLimPosPct">Max Single-Position (%)</label>
+                <input id="pfLimPosPct" type="number" min="0.01" max="100" step="0.1" placeholder="Optional">
+              </div>
+              <div class="field">
+                <label for="pfLimOrdPct">Max Single-Order (% Equity)</label>
+                <input id="pfLimOrdPct" type="number" min="0.01" max="100" step="0.1" placeholder="Optional">
+              </div>
+              <div class="field">
+                <label for="pfLimOrdNotional">Max Single-Order Notional</label>
+                <input id="pfLimOrdNotional" type="number" min="0.01" step="0.01" placeholder="Optional">
+              </div>
+              <div class="field">
+                <label for="pfLimGrossPct">Max Total Invested (%)</label>
+                <input id="pfLimGrossPct" type="number" min="0.01" max="100" step="0.1" placeholder="Optional">
+              </div>
+              <div class="field">
+                <label for="pfLimMinCash">Min Cash Reserve</label>
+                <input id="pfLimMinCash" type="number" min="0" step="0.01" placeholder="Optional">
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- STEP 3: PROPOSED TRADE -->
+        <div class="card">
+          <div class="card-hdr">
+            <span class="card-title">3. Proposed Cash-Equity Trade</span>
+            <span class="card-meta">Read-only check · no order sent</span>
+          </div>
+          <form id="pfForm" class="card-body pf-stack">
+            <div class="form-row">
+              <div class="field">
+                <label>Side</label>
+                <div class="segmented">
+                  <button type="button" id="pfBuyBtn" class="active-buy">Buy</button>
+                  <button type="button" id="pfSellBtn">Sell</button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="pfSymbol">Symbol</label>
+                <input id="pfSymbol" type="text" list="pfSymbolList" placeholder="e.g. INFY or AAPL" autocomplete="off">
+                <datalist id="pfSymbolList"></datalist>
+              </div>
+            </div>
+
+            <div class="form-row">
+              <div class="field">
+                <label for="pfQty">Quantity (shares)</label>
+                <input id="pfQty" type="number" min="0.0001" step="any" placeholder="Enter shares">
+              </div>
+              <div class="field">
+                <label for="pfPrice">
+                  Reference / Limit Price
+                  <button type="button" class="pf-inline-link" id="pfUseLtpBtn" hidden>Use CSV LTP</button>
+                </label>
+                <input id="pfPrice" type="number" min="0.0001" step="any" placeholder="Enter your reference price">
+              </div>
+            </div>
+
+            <div class="pf-submit-row">
+              <button type="submit" class="btn-white btn-lg" id="pfRunBtn">Run Read-Only Preflight</button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <!-- RIGHT: INFORMATIONAL PREFLIGHT OUTPUT -->
+      <div class="pf-col">
+        <div class="card pf-output-card">
+          <div class="card-hdr">
+            <span class="card-title">Informational Preflight Result</span>
+            <span class="card-meta mono" id="pfResultScope">In-Browser · Not Enforced at Broker</span>
+          </div>
+          <div class="card-body pf-stack" id="pfResultBody">
+            <div class="pf-empty">
+              <h2>Bring your real holdings CSV to check a trade before you place it.</h2>
+              <p>
+                Upload or paste a cash-equity holdings CSV from Trading Desk or Zerodha Kite, select <strong>INR</strong> or <strong>USD</strong>, enter your available cash, optional limits, and proposed trade.
+              </p>
+              <ul class="pf-empty-list">
+                <li><strong>100% client-side:</strong> holdings, cash, and trades never leave your browser and are never saved to disk or browser storage.</li>
+                <li><strong>Zero invented numbers:</strong> TradeGate never fills in fake holdings, market prices, cash balances, or default risk limits.</li>
+                <li><strong>Informational check only:</strong> shows exact before/after exposure, cash impact, and limit breaches — does not submit or block orders at your broker.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECONDARY VIEW: HOSTED PAPER SANDBOX DEMO (SEPARATE FROM REAL PREFLIGHT) -->
+  <div id="sandboxView" class="sandbox-view" hidden>
   <!-- HERO CHAOS AGENT ARENA BAR -->
   <section class="arena-hero" aria-label="Chaos Agent Arena">
     <div class="arena-copy">
       <div class="arena-eyebrow">
         <span class="arena-badge">CHAOS AGENT ARENA</span>
-        <span class="arena-sub-tag">The Cloudflare WAF for AI Trading Agents · 1-Line MCP Safety Proxy</span>
+        <span class="arena-sub-tag">Hosted Paper Simulation · No real orders or live broker · Verify locally via CLI</span>
       </div>
       <div class="arena-metrics" id="arenaLiveStats">
         <span class="arena-stat"><strong>&lt;1 ms</strong> rule eval</span>
@@ -318,13 +500,14 @@
 
         <div class="card-body" id="decisionBody">
           <div class="hero-welcome">
-            <h2>The Cloudflare WAF for AI Trading Agents.</h2>
+            <h2>Test a safe paper order in 1 click.</h2>
             <p>
-              Wrap any broker MCP server (Alpaca, Zerodha Kite, IBKR, Hyperliquid, Coinbase) in one command. Every order clears deterministic gates in &lt;1ms and logs to a tamper-evident SHA-256 chain.
+              No install, no login, no real orders. Send a simulated oversized AI buy (200 MSFT = 80% of a $100k paper account) through TradeGate's deterministic rules and inspect the exact outcome.
             </p>
             <div class="hero-actions">
-              <button type="button" class="btn-white" id="heroRunDemoBtn">Run 6 Rogue AI Attacks</button>
-              <button type="button" id="heroOpenConfigBtn">1-Line MCP Proxy</button>
+              <button type="button" class="btn-white btn-lg" id="heroSafeExampleBtn">Try Safe Paper Example</button>
+              <button type="button" id="heroOpenConfigBtn">Verify Locally (Paper-Only)</button>
+              <button type="button" id="heroRunDemoBtn">Run 6 Rogue Attacks</button>
             </div>
           </div>
         </div>
@@ -422,6 +605,7 @@
       </div>
     </section>
   </main>
+  </div>
 </div>
 
 <!-- KILL SWITCH SHEET -->
@@ -505,15 +689,27 @@
   </form>
 </dialog>
 
-<!-- INTERACTIVE 1-LINE MCP CONFIG GENERATOR SHEET -->
+<!-- INTERACTIVE LOCAL SETUP & 1-LINE MCP CONFIG GENERATOR SHEET -->
 <dialog id="mcpDialog" class="dlg-wide">
   <div class="dlg-hdr">
-    <span>1-Line MCP Proxy Config Generator</span>
+    <span>Guided Local Paper Setup &amp; 1-Line MCP Proxy</span>
     <button type="button" class="btn-sm" id="mcpCloseBtn">Close</button>
   </div>
   <div class="dlg-body">
+    <div class="sim-notice" id="mcpSimulationNotice">
+      <strong>Hosted Simulation vs. Local Verification:</strong> This web page runs an isolated paper-only simulation — it does <em>not</em> protect your local agent or connect to any live broker. Run Step 0 below on your machine to verify your own paper policy with zero credentials and no real orders.
+    </div>
+
+    <div>
+      <div class="code-hdr">
+        <span>0. Guided Local Paper-Only Setup &amp; Verification (Zero Credentials)</span>
+        <button type="button" class="btn-sm" data-copy="mcpLocalVerifyCode">Copy Local Setup</button>
+      </div>
+      <pre class="code-block" id="mcpLocalVerifyCode">Loading...</pre>
+    </div>
+
     <div class="dlg-sub">
-      Pick your AI client, broker MCP server, and safety preset. TradeGate wraps the upstream broker over stdio — zero broker credentials stored or logged.
+      <strong>Optional next step (after local verification passes):</strong> pick your AI client, paper broker MCP server, and safety preset. TradeGate wraps the upstream server over stdio — zero broker credentials stored or logged, paper/sandbox only.
     </div>
 
     <div class="gen-controls">
@@ -626,6 +822,7 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+<script src="/assets/preflight.js" defer></script>
 <script src="/assets/app.js" defer></script>
 </body>
 </html>

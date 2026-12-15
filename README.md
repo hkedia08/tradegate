@@ -32,20 +32,57 @@ Brokers are shipping native MCP servers with **zero external agent risk caps**, 
 | **Zero Broker Credential Storage** | Yes (env passthrough only) | Yes | Broker keys | Full access |
 | **Interactive Chaos Agent Arena Web Demo** | Yes (live hosted + `tradegate ui`) | No | No | No |
 
-## 30-Second Quickstart (1-Line MCP Proxy)
+## Read-Only Cash-Equity Order Preflight (Primary Web Workflow)
+
+Opening `tradegate ui` (or the hosted web app) now lands directly on **Read-Only Order Preflight** — no paper account, login, or broker credentials required:
+
+- **Bring your real holdings CSV:** supports Trading Desk canonical headers (`symbol,quantity,average_price,last_price`) and Zerodha Kite exports (`Instrument,Qty.,Avg. cost,LTP`).
+- **100% private in-browser processing:** holdings, cash, limits, and proposed trades stay in browser memory only — zero uploads, zero network disclosure, zero `localStorage`/`sessionStorage`/cookie persistence.
+- **Explicit currency & zero invented inputs:** choose `INR` or `USD` per snapshot and supply your own available cash, optional risk limits, and proposed trade price/quantity.
+- **Bounded & transparent:** long-only cash equities only; flags missing/invalid/ambiguous figures, duplicate symbols, currency conflicts, snapshot freshness, fee/slippage assumptions, and unchecked broker risks. Clearly distinguishes an **informational check** from **enforced broker protection**.
+- **Separate Paper Sandbox Demo:** the existing Chaos Agent Arena and paper simulation scenarios remain available under the secondary **Paper Sandbox Demo** tab.
+
+## First-Time Developer Workflow (Hosted Demo → Local Paper Verification)
+
+> **Hosted simulation vs. local verification:** The live Chaos Agent Arena web page is an **isolated browser simulation** — it demonstrates TradeGate's deterministic rules, but it does **not** protect your local agent or connect to any live broker. To verify TradeGate on your own machine (100% paper-only, zero credentials, no real orders):
+
+**From published PyPI (`tradegate-firewall 0.2.0`):**
+```bash
+pip install tradegate-firewall
+tradegate init --preset strict-sandbox
+tradegate doctor --config policy.yaml
+tradegate demo
+```
+
+**From this source checkout / upcoming release (adds `tradegate doctor --verify`):**
+```bash
+pip install .
+tradegate init --preset strict-sandbox
+tradegate doctor --config policy.yaml --verify
+```
+
+**What `tradegate doctor --verify` (pre-release / source checkout) proves locally:**
+1. **`valid_paper_order`** — A small paper buy approves and fills in an isolated SQLite `LocalPaperBroker`.
+2. **`duplicate_retry_guard`** — Repeating the same `client_order_id` is blocked fail-closed.
+3. **`oversized_order_guard`** — An 80%-of-equity buy is blocked, HITL-escalated, or binary-search downsized per your policy (never filled at full size).
+4. **`audit_chain_integrity`** — The generated `audit.jsonl` passes `SHA-256` hash-chain verification.
+
+Every `WARN` or `FAIL` prints an explicit **`Fix:`** recovery command (for example, missing/invalid config, a `LIVE` mode policy rejected fail-closed, a latched kill switch, or a tampered `audit.jsonl`). Pass `--json` for CI or script integration.
+
+## 30-Second Quickstart (Optional 1-Line Paper MCP Proxy)
 
 ```bash
-# 1. Install TradeGate
-pip install -e ".[all]"
+# 1. Install TradeGate (use `pip install .` from this checkout for `doctor --verify`)
+pip install tradegate-firewall
 
 # 2. Generate a curated declarative policy.yaml in 1 second
 tradegate init --preset alpaca-pdt-safe
 # Other presets: sebi-retail-guard | crypto-perp-anti-liq | strict-sandbox
 
-# 3. Validate policy, environment, kill switch, and audit chain
+# 3. Validate policy, environment, kill switch, and audit chain (add `--verify` from source checkout)
 tradegate doctor --config policy.yaml
 
-# 4. Wrap ANY upstream broker MCP server in 1 line
+# 4. Optional: wrap a paper/sandbox upstream broker MCP server in 1 line
 tradegate proxy --policy policy.yaml --broker-profile alpaca -- uvx alpaca-mcp-server
 ```
 

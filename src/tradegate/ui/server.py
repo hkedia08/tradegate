@@ -105,6 +105,7 @@ _OG_IMAGE_SVG = (
 
 _STATIC_ASSETS: dict[str, tuple[str, str]] = {
     "/assets/styles.css": ("styles.css", "text/css; charset=utf-8"),
+    "/assets/preflight.js": ("preflight.js", "application/javascript; charset=utf-8"),
     "/assets/app.js": ("app.js", "application/javascript; charset=utf-8"),
 }
 

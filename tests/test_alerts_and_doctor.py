@@ -136,7 +136,7 @@ def test_cli_init_and_doctor(tmp_path: Path, capsys: pytest.CaptureFixture[str])
     assert by_name["python"]["status"] == "OK"
     assert by_name["config"]["status"] == "OK"
 
-    # Tampered audit.jsonl causes doctor to return non-zero (fail-closed)
+    # Tampered audit.jsonl causes doctor to return non-zero (fail-closed) with recovery step
     bad_dir = tmp_path / "bad_state"
     bad_dir.mkdir()
     (bad_dir / "audit.jsonl").write_text('{"seq": 1, "hash": "bad"}\n', encoding="utf-8")
@@ -144,3 +144,86 @@ def test_cli_init_and_doctor(tmp_path: Path, capsys: pytest.CaptureFixture[str])
     assert report["ok"] is False
     bad_checks = {c["name"]: c for c in report["checks"]}
     assert bad_checks["audit_chain"]["status"] == "FAIL"
+    assert "tradegate verify" in bad_checks["audit_chain"]["recovery"]
+
+
+@pytest.mark.parametrize(
+    "preset",
+    ["strict-sandbox", "alpaca-pdt-safe", "sebi-retail-guard", "crypto-perp-anti-liq"],
+)
+def test_cli_guided_paper_setup_and_verify_all_presets(
+    tmp_path: Path,
+    preset: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    policy_path = tmp_path / f"{preset}.yaml"
+    assert cli_main(["init", "--preset", preset, "--output", str(policy_path)]) == 0
+    init_out = capsys.readouterr().out
+    assert "--verify" in init_out
+
+    rc = cli_main(["doctor", "--config", str(policy_path), "--verify", "--json"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    payload = json.loads(out[out.index("{") :])
+    assert payload["ok"] is True
+    assert payload["mode"] == "PAPER_ONLY_LOCAL"
+    sample = payload["sample_verification"]
+    assert sample["ok"] is True
+    step_map = {s["name"]: s for s in sample["steps"]}
+    assert step_map["valid_paper_order"]["status"] == "PASS"
+    assert step_map["duplicate_retry_guard"]["status"] == "PASS"
+    assert step_map["oversized_order_guard"]["status"] == "PASS"
+    assert step_map["audit_chain_integrity"]["status"] == "PASS"
+
+
+def test_cli_doctor_verify_failure_paths_and_recovery_steps(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # 1. Missing config with --verify fails closed with explicit Fix: recovery
+    monkeypatch.chdir(tmp_path)
+    rc_missing = cli_main(["doctor", "--verify"])
+    assert rc_missing == 1
+    missing_out = capsys.readouterr().out
+    assert "Status: FAIL" in missing_out
+    assert "Fix:" in missing_out
+    assert "tradegate init" in missing_out
+
+    # 2. Invalid YAML config fails closed with recovery
+    broken = tmp_path / "broken.yaml"
+    broken.write_text("version: 1\nlimits:\n  max_position_weight: not-a-number\n", encoding="utf-8")
+    rc_broken = cli_main(["doctor", "--config", str(broken), "--verify"])
+    assert rc_broken == 1
+    broken_out = capsys.readouterr().out
+    assert "[FAIL] config" in broken_out
+    assert "Fix:" in broken_out
+
+    # 3. Policy allowing LIVE mode is refused fail-closed by paper-only verification
+    live_cfg = tmp_path / "live_policy.yaml"
+    live_cfg.write_text("version: 1\nallowed_modes:\n  - PAPER\n  - LIVE\n", encoding="utf-8")
+    rc_live = cli_main(["doctor", "--config", str(live_cfg), "--verify", "--json"])
+    assert rc_live == 1
+    live_payload = json.loads(capsys.readouterr().out)
+    assert live_payload["ok"] is False
+    assert live_payload["sample_verification"]["ok"] is False
+    assert live_payload["sample_verification"]["steps"][0]["name"] == "paper_only_mode"
+    assert "allowed_modes" in live_payload["sample_verification"]["steps"][0]["recovery"]
+
+    # 4. Latched & unreadable kill_switch.json surface clear recovery steps
+    ks_dir = tmp_path / "ks_state"
+    ks_dir.mkdir()
+    (ks_dir / "kill_switch.json").write_text('{"active": true, "reason": "drill"}', encoding="utf-8")
+    valid_cfg = tmp_path / "valid.toml"
+    write_starter_config(valid_cfg, force=True)
+    latched_rep = run_doctor(config_path=valid_cfg, state_dir=ks_dir)
+    ks_chk = {c["name"]: c for c in latched_rep["checks"]}["kill_switch"]
+    assert ks_chk["status"] == "WARN"
+    assert "release_kill_switch" in ks_chk["recovery"]
+
+    (ks_dir / "kill_switch.json").write_text("{corrupted", encoding="utf-8")
+    corrupt_rep = run_doctor(config_path=valid_cfg, state_dir=ks_dir)
+    assert corrupt_rep["ok"] is False
+    ks_bad = {c["name"]: c for c in corrupt_rep["checks"]}["kill_switch"]
+    assert ks_bad["status"] == "FAIL"
+    assert ks_bad["recovery"]

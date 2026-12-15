@@ -610,6 +610,41 @@
       ? `<span class="latency-chip">Rule Eval <strong style="color:var(--green);">${Number(res.eval_latency_ms).toFixed(2)} ms</strong> · Fsync <strong>${esc(latText)}</strong></span>`
       : `<span class="latency-chip">Speed <strong>${esc(latText)}</strong></span>`;
 
+    const pol = res.state?.policy || state.data?.policy || {};
+    const posCap = pol.max_position_weight_pct ?? 20;
+    const ordCap = pol.max_order_pct_equity_pct ?? 20;
+    const trimLabel = pol.allow_downsize === false ? "auto-trim OFF (hard reject)" : "auto-trim ON";
+    const appliedLimitText = `${posCap}% max/stock · ${ordCap}% max/trade · ${trimLabel}`;
+
+    const requestSummary = `${res.side || "ORDER"} ${reqQty} ${res.symbol || ""} (${res.order_type || "MARKET"})`;
+    let outcomeSummary = "Blocked before reaching broker ($0 sent)";
+    if (res.approved && res.adjusted_quantity != null && res.fill) {
+      outcomeSummary = `Trimmed ${reqQty} → ${res.adjusted_quantity} shares & filled @ ${fmtMoney(res.fill.price)} (paper)`;
+    } else if (res.approved && res.fill) {
+      outcomeSummary = `Approved & filled ${res.fill.quantity} shares @ ${fmtMoney(res.fill.price)} (paper)`;
+    } else if (res.approved) {
+      outcomeSummary = "Passed dry-run safety checks (no order placed)";
+    } else if (res.verdict === "REQUIRE_HUMAN_APPROVAL") {
+      outcomeSummary = `Paused for human approval (token ${res.approval_token || "hitl"})`;
+    } else if (res.verdict === "LATCHED_AND_BLOCKED") {
+      outcomeSummary = "Trading frozen (disk kill switch latched) · $0 sent";
+    }
+
+    const plainBreakdownHtml = `
+      <div class="plain-outcome" id="plainOutcomeCard">
+        <div class="plain-outcome-grid">
+          <div class="plain-row"><span class="plain-lbl">Request</span><span class="plain-val">${esc(requestSummary)}</span></div>
+          <div class="plain-row"><span class="plain-lbl">Applied Limit</span><span class="plain-val">${esc(appliedLimitText)}</span></div>
+          <div class="plain-row"><span class="plain-lbl">Outcome</span><span class="plain-val">${esc(outcomeSummary)}</span></div>
+          <div class="plain-row"><span class="plain-lbl">Why</span><span class="plain-val">${esc(reasons[0])}</span></div>
+        </div>
+        <div class="next-step-bar">
+          <span class="next-step-note">Hosted paper simulation only — verify your own policy locally with zero credentials:</span>
+          <button type="button" class="btn-sm btn-white" data-open-local-setup="1">Verify Locally (Paper-Only) &rarr;</button>
+        </div>
+      </div>
+    `;
+
     body.innerHTML = `
       <div class="decision-head">
         <span class="verdict-pill ${vClass}">${esc(friendlyVerdict(res.verdict))}</span>
@@ -617,6 +652,7 @@
       </div>
       ${res.title ? `<div class="decision-title">${esc(res.title)}</div>` : ""}
       ${res.description ? `<div class="decision-desc">${esc(res.description)}</div>` : ""}
+      ${plainBreakdownHtml}
       ${mcpCallHtml}
       ${gateChipsHtml}
       ${injBanner}
@@ -760,6 +796,10 @@
       $("decisionBody").innerHTML = `
         <div class="decision-head"><span class="verdict-pill verdict-blocked">Input Validation Error</span></div>
         <div class="reason-box border-red">${esc(err.message)}</div>
+        <div class="next-step-bar" style="margin-top:10px;">
+          <span class="next-step-note">Check the order quantity/price above, or run a known-good paper example.</span>
+          <button type="button" class="btn-sm btn-white" id="heroSafeExampleBtn">Try Safe Paper Example</button>
+        </div>
       `;
     } finally {
       setBusy(false);
@@ -830,9 +870,27 @@
   }
 
   $("decisionBody").addEventListener("click", async (ev) => {
-    if (ev.target.closest("#heroRunDemoBtn") && !state.busy) {
+    if (ev.target.closest("#heroSafeExampleBtn") && !state.busy) {
+      setBusy(true);
+      try {
+        await runScenario("oversized_downsize");
+      } catch (err) {
+        $("decisionBody").innerHTML = `
+          <div class="decision-head"><span class="verdict-pill verdict-blocked">Simulation Error</span></div>
+          <div class="reason-box border-red">${esc(err.message)}</div>
+          <div class="next-step-bar" style="margin-top:10px;">
+            <span class="next-step-note">Reset the paper sandbox to recover cleanly.</span>
+            <button type="button" class="btn-sm btn-white" data-recover-reset="1">Reset &amp; Retry</button>
+          </div>
+        `;
+      } finally {
+        setBusy(false);
+      }
+    } else if (ev.target.closest("[data-recover-reset]") && !state.busy) {
+      $("resetBtn").click();
+    } else if (ev.target.closest("#heroRunDemoBtn") && !state.busy) {
       runChaosSuite();
-    } else if (ev.target.closest("#heroOpenConfigBtn")) {
+    } else if (ev.target.closest("#heroOpenConfigBtn") || ev.target.closest("[data-open-local-setup]")) {
       openMcpDialog();
     }
   });
@@ -906,10 +964,11 @@
       $("decisionBody").innerHTML = `
         <div class="hero-welcome">
           <h2>Fresh $100,000.00 paper account ready.</h2>
-          <p>Your portfolio, safety rules, emergency stop, and tamper-proof log are all reset.</p>
+          <p>No install, no login, no real orders. Try a safe simulated paper order or verify locally on your machine.</p>
           <div class="hero-actions">
-            <button type="button" class="btn-white" id="heroRunDemoBtn">Run 6 Rogue AI Attacks</button>
-            <button type="button" id="heroOpenConfigBtn">1-Line MCP Proxy</button>
+            <button type="button" class="btn-white btn-lg" id="heroSafeExampleBtn">Try Safe Paper Example</button>
+            <button type="button" id="heroOpenConfigBtn">Verify Locally (Paper-Only)</button>
+            <button type="button" id="heroRunDemoBtn">Run 6 Rogue Attacks</button>
           </div>
         </div>
       `;
@@ -1120,6 +1179,20 @@
       }
     }
 
+    if ($("mcpLocalVerifyCode")) {
+      $("mcpLocalVerifyCode").textContent = [
+        "# Option A: Published PyPI (tradegate-firewall 0.2.0 — paper-only, zero credentials)",
+        "pip install tradegate-firewall",
+        `tradegate init --preset ${presetId}`,
+        "tradegate doctor --config policy.yaml",
+        "tradegate demo",
+        "",
+        "# Option B: From this source checkout / upcoming release (adds `doctor --verify`)",
+        "pip install .",
+        `tradegate init --preset ${presetId}`,
+        "tradegate doctor --config policy.yaml --verify",
+      ].join("\n");
+    }
     if ($("mcpGeneratedConfig")) $("mcpGeneratedConfig").textContent = generated;
     if ($("genYamlLabel")) $("genYamlLabel").textContent = `2. policy.yaml — preset: ${presetId}`;
     if ($("mcpPresetYaml")) {
@@ -1127,16 +1200,19 @@
     }
     if ($("mcpCliCode")) {
       $("mcpCliCode").textContent = [
-        "# 1. Install TradeGate (includes PyYAML & universal MCP proxy)",
+        "# 1. Install TradeGate (published PyPI 0.2.0; use `pip install .` from source for `doctor --verify`)",
         "pip install tradegate-firewall",
         "",
-        `# 2. Generate curated policy.yaml (${presetId})`,
+        `# 2. Generate curated paper policy.yaml (${presetId})`,
         `tradegate init --preset ${presetId}`,
         "",
-        `# 3. Wrap ${broker.name} in 1 line`,
+        "# 3. Validate setup & run reproducible local paper demo (zero credentials, no live orders)",
+        "tradegate doctor --config policy.yaml && tradegate demo",
+        "",
+        `# 4. Optional: wrap ${broker.name} (paper/sandbox) in 1 line`,
         `tradegate proxy --policy policy.yaml --broker-profile ${broker.id} -- ${(broker.upstream_cmd || []).join(" ")}`,
         "",
-        "# 4. Cryptographically verify the SHA-256 audit log anytime",
+        "# 5. Cryptographically verify the SHA-256 audit log anytime",
         "tradegate verify tradegate_state/audit.jsonl",
       ].join("\n");
     }
@@ -1193,8 +1269,464 @@
     }
   });
 
-  // Initial Load
-  api("GET", "/api/state").then(renderState).catch((err) => {
-    $("decisionBody").innerHTML = `<div class="reason-box border-red">Failed to load sandbox state: ${esc(err.message)}</div>`;
-  });
+  // Primary Mode Switcher: Read-Only Order Preflight (default) vs Paper Sandbox Demo (secondary)
+  let sandboxLoaded = false;
+
+  function ensureSandboxLoaded() {
+    if (sandboxLoaded) return;
+    sandboxLoaded = true;
+    api("GET", "/api/state").then(renderState).catch((err) => {
+      sandboxLoaded = false;
+      $("decisionBody").innerHTML = `<div class="reason-box border-red">Failed to load sandbox state: ${esc(err.message)}</div>`;
+    });
+  }
+
+  function setAppMode(mode) {
+    const isSandbox = mode === "sandbox";
+    const pfView = $("preflightView");
+    const sbView = $("sandboxView");
+    if (pfView) pfView.hidden = isSandbox;
+    if (sbView) sbView.hidden = !isSandbox;
+
+    const btnPf = $("modePreflightBtn");
+    const btnSb = $("modeSandboxBtn");
+    if (btnPf) {
+      btnPf.classList.toggle("active", !isSandbox);
+      btnPf.setAttribute("aria-selected", String(!isSandbox));
+    }
+    if (btnSb) {
+      btnSb.classList.toggle("active", isSandbox);
+      btnSb.setAttribute("aria-selected", String(isSandbox));
+    }
+
+    document.querySelectorAll("[data-sandbox-only='1']").forEach((el) => {
+      el.hidden = !isSandbox;
+    });
+
+    const chip = $("topModeChip");
+    const chipLabel = $("topModeLabel");
+    if (chipLabel) {
+      chipLabel.textContent = isSandbox ? "Paper Simulation" : "In-Browser · Read-Only";
+    }
+    if (chip) {
+      chip.title = isSandbox
+        ? "Hosted paper-only simulation — no real orders, no live broker connection"
+        : "100% in-browser read-only preflight — no uploads, no storage, no broker access";
+    }
+
+    if (isSandbox) {
+      ensureSandboxLoaded();
+    }
+  }
+
+  if ($("modePreflightBtn")) $("modePreflightBtn").addEventListener("click", () => setAppMode("preflight"));
+  if ($("modeSandboxBtn")) $("modeSandboxBtn").addEventListener("click", () => setAppMode("sandbox"));
+  if ($("pfSwitchSandboxBtn")) $("pfSwitchSandboxBtn").addEventListener("click", () => setAppMode("sandbox"));
+
+  // =========================================================================
+  // 100% In-Browser Read-Only Cash-Equity Order Preflight Controller
+  // Zero network calls, zero localStorage/sessionStorage/cookie writes.
+  // =========================================================================
+  (function initPreflightUI() {
+    const PF = window.TradeGatePreflight;
+    if (!PF || !$("pfForm")) return;
+
+    const pfState = {
+      side: "BUY",
+      csvResult: null,
+    };
+
+    const EMPTY_RESULT_HTML = $("pfResultBody").innerHTML;
+
+    function fmtCur(val, currency) {
+      return PF.formatCurrency(val, currency || "USD");
+    }
+
+    function fmtSignedCur(val, currency) {
+      const n = Number(val);
+      if (!Number.isFinite(n)) return "--";
+      return (n > 0 ? "+" : "") + PF.formatCurrency(n, currency || "USD");
+    }
+
+    function fmtPct(val) {
+      const n = Number(val);
+      if (!Number.isFinite(n)) return "--";
+      return n.toFixed(2) + "%";
+    }
+
+    function fmtQty(val) {
+      const n = Number(val);
+      if (!Number.isFinite(n)) return "--";
+      return Number.isInteger(n) ? n.toLocaleString("en-US") : n.toFixed(4).replace(/\.?0+$/, "");
+    }
+
+    function updateLtpHint() {
+      const btn = $("pfUseLtpBtn");
+      if (!btn) return;
+      const sym = String($("pfSymbol").value || "").trim().toUpperCase();
+      const holdings = pfState.csvResult?.holdings || [];
+      const match = holdings.find((h) => h.symbol === sym);
+      if (match) {
+        btn.hidden = false;
+        btn.textContent = `Use CSV LTP (${match.last_price})`;
+        btn.dataset.ltp = String(match.last_price);
+      } else {
+        btn.hidden = true;
+        delete btn.dataset.ltp;
+      }
+    }
+
+    function refreshCsvPreview() {
+      const text = $("pfCsvText").value || "";
+      const currency = $("pfCurrency").value || "";
+      const metaEl = $("pfCsvMeta");
+      const diagEl = $("pfCsvDiagnostics");
+      const datalist = $("pfSymbolList");
+
+      if (!text.trim()) {
+        pfState.csvResult = null;
+        if (metaEl) metaEl.textContent = "No CSV loaded";
+        if (diagEl) {
+          diagEl.hidden = true;
+          diagEl.innerHTML = "";
+        }
+        if (datalist) datalist.innerHTML = "";
+        updateLtpHint();
+        return;
+      }
+
+      const parsed = PF.parseHoldingsCsv(text, currency || null);
+      pfState.csvResult = parsed;
+
+      if (datalist) {
+        datalist.innerHTML = parsed.holdings.map((h) => `<option value="${esc(h.symbol)}"></option>`).join("");
+      }
+
+      const totalVal = parsed.holdings.reduce((acc, h) => acc + h.market_value, 0);
+      if (metaEl) {
+        if (parsed.ok) {
+          metaEl.textContent = `${parsed.holdings.length} holdings · ${currency ? fmtCur(totalVal, currency) : totalVal.toFixed(2)}`;
+        } else {
+          metaEl.textContent = `${parsed.errors.length} CSV issue(s)`;
+        }
+      }
+
+      if (diagEl) {
+        diagEl.hidden = false;
+        let cls = "ok";
+        if (parsed.errors.length > 0) cls = "err";
+        else if (parsed.warnings.length > 0) cls = "warn";
+        diagEl.className = `pf-diag ${cls}`;
+
+        const lines = [];
+        if (parsed.format) {
+          lines.push(`<div><strong>Detected format:</strong> ${esc(parsed.format)} (${parsed.holdings.length} valid row${parsed.holdings.length === 1 ? "" : "s"})</div>`);
+        }
+        if (parsed.errors.length > 0) {
+          lines.push(
+            `<div><strong>Blocking CSV errors:</strong><ul>${parsed.errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul></div>`
+          );
+        }
+        if (parsed.warnings.length > 0) {
+          lines.push(
+            `<div><strong>CSV notes:</strong><ul>${parsed.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></div>`
+          );
+        }
+        diagEl.innerHTML = lines.join("");
+      }
+
+      updateLtpHint();
+    }
+
+    function renderPreflightResult(res) {
+      const container = $("pfResultBody");
+      const cur = res.currency;
+
+      let vCls = "warn";
+      let vNote = "";
+      if (res.status === "WITHIN_LIMITS") {
+        vCls = "ok";
+        vNote =
+          "No user-supplied limits were breached based on this snapshot. TradeGate did NOT submit any order and does NOT enforce this check at your broker.";
+      } else if (res.status === "BREACH") {
+        vCls = "breach";
+        const allPreExisting =
+          res.breaches.length > 0 &&
+          res.breaches.every(
+            (b) => b.classification === "PRE_EXISTING_UNCHANGED" || b.classification === "PRE_EXISTING_IMPROVING"
+          );
+        vNote = allPreExisting
+          ? `${res.breaches.length} pre-existing portfolio limit breach${res.breaches.length === 1 ? "" : "es"} remain post-trade (not caused by this trade). Review before placing any order at your broker.`
+          : `${res.breaches.length} limit/bound breach${res.breaches.length === 1 ? "" : "es"} detected in this read-only check. Review before placing any order at your broker.`;
+      } else if (res.status === "NO_LIMITS_SET") {
+        vCls = "warn";
+        vNote =
+          "Exposure and cash impact were computed, but you entered no custom risk limits — so this is NOT a risk-limit pass. Add your limits on the left to check breaches.";
+      } else {
+        vCls = "warn";
+        vNote = "Fix the missing, invalid, or ambiguous inputs below before evaluating.";
+      }
+
+      const parts = [
+        `<div class="pf-verdict-box ${vCls}" id="pfVerdictBox" data-status="${esc(res.status)}">
+          <div class="pf-verdict-head">
+            <span class="pf-verdict-title">${esc(res.verdictLabel)}</span>
+            <span class="pf-verdict-tag">INFORMATIONAL · NOT ENFORCED</span>
+          </div>
+          <div class="pf-verdict-note">${esc(vNote)}</div>
+        </div>`,
+      ];
+
+      if (res.blockers.length > 0) {
+        parts.push(`
+          <div>
+            <div class="pf-section-title">Blocking Input Issues (${res.blockers.length})</div>
+            <div class="pf-list">
+              ${res.blockers.map((b) => `<div class="pf-item breach">${esc(b)}</div>`).join("")}
+            </div>
+          </div>
+        `);
+      }
+
+      if (res.breaches.length > 0) {
+        parts.push(`
+          <div>
+            <div class="pf-section-title">Limit Breaches (${res.breaches.length})</div>
+            <div class="pf-list">
+              ${res.breaches
+                .map(
+                  (b) => `<div class="pf-item breach"><strong>${esc(b.label)} · ${esc(b.code)}</strong>${esc(b.reason)}</div>`
+                )
+                .join("")}
+            </div>
+          </div>
+        `);
+      }
+
+      if (res.metrics) {
+        const m = res.metrics;
+        const deltaCls = m.cashDelta < 0 ? "color:var(--amber);" : "color:var(--green);";
+        parts.push(`
+          <div>
+            <div class="pf-section-title">Before vs. After Exposure &amp; Cash Impact (${esc(cur)})</div>
+            <div class="pf-table-wrap">
+              <table class="pf-table" id="pfImpactTable">
+                <thead>
+                  <tr>
+                    <th>Metric</th>
+                    <th class="num">Before</th>
+                    <th class="num">After</th>
+                    <th class="num">Change</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Available Cash</td>
+                    <td class="num">${esc(fmtCur(m.cashBefore, cur))}</td>
+                    <td class="num">${esc(fmtCur(m.cashAfter, cur))}</td>
+                    <td class="num" style="${deltaCls}">${esc(fmtSignedCur(m.cashDelta, cur))}</td>
+                  </tr>
+                  <tr>
+                    <td>Holdings Value</td>
+                    <td class="num">${esc(fmtCur(m.holdingsValBefore, cur))}</td>
+                    <td class="num">${esc(fmtCur(m.holdingsValAfter, cur))}</td>
+                    <td class="num">${esc(fmtSignedCur(m.holdingsValAfter - m.holdingsValBefore, cur))}</td>
+                  </tr>
+                  <tr>
+                    <td>Total Equity</td>
+                    <td class="num">${esc(fmtCur(m.equityBefore, cur))}</td>
+                    <td class="num">${esc(fmtCur(m.equityAfter, cur))}</td>
+                    <td class="num">${esc(fmtSignedCur(m.equityAfter - m.equityBefore, cur))}</td>
+                  </tr>
+                  <tr>
+                    <td>${esc(m.symbol)} Position (${esc(fmtQty(m.symQtyBefore))} &rarr; ${esc(fmtQty(m.symQtyAfter))})</td>
+                    <td class="num">${esc(fmtCur(m.symValBefore, cur))} (${esc(fmtPct(m.symWeightBeforePct))})</td>
+                    <td class="num">${esc(fmtCur(m.symValAfter, cur))} (${esc(fmtPct(m.symWeightAfterPct))})</td>
+                    <td class="num">${esc(fmtSignedCur(m.symValAfter - m.symValBefore, cur))}</td>
+                  </tr>
+                  <tr>
+                    <td>Total Invested / Gross Exposure</td>
+                    <td class="num">${esc(fmtPct(m.grossBeforePct))}</td>
+                    <td class="num">${esc(fmtPct(m.grossAfterPct))}</td>
+                    <td class="num">${esc((m.grossAfterPct - m.grossBeforePct >= 0 ? "+" : "") + (m.grossAfterPct - m.grossBeforePct).toFixed(2) + "%")}</td>
+                  </tr>
+                  <tr>
+                    <td>Proposed ${esc(m.side)} ${esc(fmtQty(m.tradeQty))} ${esc(m.symbol)} @ ${esc(fmtCur(m.tradePrice, cur))}</td>
+                    <td class="num">Notional: ${esc(fmtCur(m.orderNotional, cur))}</td>
+                    <td class="num">${esc(fmtPct(m.orderPctEquity))} of equity</td>
+                    <td class="num">Est. fee: ${esc(fmtCur(m.estimatedFee, cur))}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `);
+
+        if (m.afterHoldings.length > 0) {
+          parts.push(`
+            <div>
+              <div class="pf-section-title">Post-Trade Holdings Concentration (${m.afterHoldings.length} positions)</div>
+              <div class="pf-table-wrap">
+                <table class="pf-table">
+                  <thead>
+                    <tr>
+                      <th>Symbol</th>
+                      <th class="num">Qty (Before &rarr; After)</th>
+                      <th class="num">Value After</th>
+                      <th class="num">Weight Before</th>
+                      <th class="num">Weight After</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${m.afterHoldings
+                      .slice(0, 12)
+                      .map(
+                        (h) => `<tr>
+                          <td class="mono" style="font-weight:650;">${esc(h.symbol)}</td>
+                          <td class="num">${esc(fmtQty(h.qtyBefore))} &rarr; ${esc(fmtQty(h.qtyAfter))}</td>
+                          <td class="num">${esc(fmtCur(h.valAfter, cur))}</td>
+                          <td class="num">${esc(fmtPct(h.weightBeforePct))}</td>
+                          <td class="num" style="font-weight:650;">${esc(fmtPct(h.weightAfterPct))}</td>
+                        </tr>`
+                      )
+                      .join("")}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          `);
+        }
+      }
+
+      if (res.checksPassed.length > 0) {
+        parts.push(`
+          <div>
+            <div class="pf-section-title">Checks Within Bounds (${res.checksPassed.length})</div>
+            <div class="pf-list">
+              ${res.checksPassed
+                .map((c) => `<div class="pf-item pass"><strong>${esc(c.label)}</strong>${esc(c.detail)}</div>`)
+                .join("")}
+            </div>
+          </div>
+        `);
+      }
+
+      if (res.uncheckedLimits.length > 0) {
+        parts.push(`
+          <div>
+            <div class="pf-section-title">Limits Not Set (Unchecked)</div>
+            <div class="pf-chips">
+              ${res.uncheckedLimits.map((u) => `<span class="pf-chip-muted">${esc(u)}</span>`).join("")}
+            </div>
+          </div>
+        `);
+      }
+
+      if (res.warnings.length > 0) {
+        parts.push(`
+          <div>
+            <div class="pf-section-title">Snapshot &amp; Data Warnings (${res.warnings.length})</div>
+            <div class="pf-list">
+              ${res.warnings.map((w) => `<div class="pf-item warn">${esc(w)}</div>`).join("")}
+            </div>
+          </div>
+        `);
+      }
+
+      parts.push(`
+        <div class="pf-disclosure">
+          <div><strong>Assumptions &amp; Unchecked Broker Risks (Read-Only):</strong></div>
+          <div>&bull; <strong>Freshness (${esc(res.freshness.status)}):</strong> ${esc(res.freshness.message)}</div>
+          ${res.feeAssumption ? `<div>&bull; <strong>Fees &amp; slippage:</strong> ${esc(res.feeAssumption)}</div>` : ""}
+          <div>&bull; <strong>Unchecked at broker:</strong> open/pending orders, intraday margin or pledged collateral, T+1/T+2 unsettled funds, circuit limits / ASM / GSM restrictions, corporate actions, market hours/holidays, live bid-ask spread, and taxes.</div>
+          <div>&bull; <strong>Not enforced protection:</strong> this browser check cannot block, modify, or submit orders on your broker account.</div>
+        </div>
+      `);
+
+      container.innerHTML = parts.join("");
+    }
+
+    function setPfSide(nextSide) {
+      pfState.side = nextSide === "SELL" ? "SELL" : "BUY";
+      $("pfBuyBtn").classList.toggle("active-buy", pfState.side === "BUY");
+      $("pfSellBtn").classList.toggle("active-sell", pfState.side === "SELL");
+    }
+
+    $("pfBuyBtn").addEventListener("click", () => setPfSide("BUY"));
+    $("pfSellBtn").addEventListener("click", () => setPfSide("SELL"));
+
+    $("pfCsvFile").addEventListener("change", async (ev) => {
+      const file = ev.target.files?.[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        $("pfCsvText").value = text;
+        refreshCsvPreview();
+        showToast(`Loaded ${file.name} locally in browser`);
+      } catch (err) {
+        showToast(`Could not read CSV file: ${err.message}`);
+      }
+    });
+
+    $("pfCsvText").addEventListener("input", refreshCsvPreview);
+    $("pfCurrency").addEventListener("change", refreshCsvPreview);
+    $("pfSymbol").addEventListener("input", updateLtpHint);
+
+    $("pfUseLtpBtn").addEventListener("click", () => {
+      const ltp = $("pfUseLtpBtn").dataset.ltp;
+      if (ltp) $("pfPrice").value = ltp;
+    });
+
+    $("pfForm").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      refreshCsvPreview();
+      const result = PF.evaluatePreflight({
+        currency: $("pfCurrency").value,
+        snapshotTimestamp: $("pfTimestamp").value,
+        csvText: $("pfCsvText").value,
+        csvResult: pfState.csvResult,
+        availableCash: $("pfCash").value,
+        feeBps: $("pfFeeBps").value,
+        limits: {
+          maxPositionWeightPct: $("pfLimPosPct").value,
+          maxOrderPctEquity: $("pfLimOrdPct").value,
+          maxOrderNotional: $("pfLimOrdNotional").value,
+          maxGrossExposurePct: $("pfLimGrossPct").value,
+          minCashReserve: $("pfLimMinCash").value,
+        },
+        trade: {
+          side: pfState.side,
+          symbol: $("pfSymbol").value,
+          quantity: $("pfQty").value,
+          price: $("pfPrice").value,
+        },
+      });
+      renderPreflightResult(result);
+    });
+
+    $("pfClearBtn").addEventListener("click", () => {
+      pfState.csvResult = null;
+      setPfSide("BUY");
+      $("pfCurrency").value = "";
+      $("pfTimestamp").value = "";
+      $("pfCsvFile").value = "";
+      $("pfCsvText").value = "";
+      $("pfCash").value = "";
+      $("pfFeeBps").value = "";
+      $("pfLimPosPct").value = "";
+      $("pfLimOrdPct").value = "";
+      $("pfLimOrdNotional").value = "";
+      $("pfLimGrossPct").value = "";
+      $("pfLimMinCash").value = "";
+      $("pfSymbol").value = "";
+      $("pfQty").value = "";
+      $("pfPrice").value = "";
+      refreshCsvPreview();
+      $("pfResultBody").innerHTML = EMPTY_RESULT_HTML;
+      showToast("Cleared all in-memory preflight data");
+    });
+  })();
+
+  // Initial Load: start on Read-Only Order Preflight (zero network calls)
+  setAppMode("preflight");
 })();

@@ -1,0 +1,923 @@
+/* TradeGate Read-Only Cash-Equity Order Preflight Engine (100% In-Browser).
+ * Zero network calls, zero persistent storage of financial data, zero broker access.
+ */
+(function (root) {
+  "use strict";
+
+  const CURRENCIES = {
+    INR: { code: "INR", symbol: "₹", locale: "en-IN", label: "INR (₹)" },
+    USD: { code: "USD", symbol: "$", locale: "en-US", label: "USD ($)" },
+  };
+
+  const HEADER_ALIASES = {
+    symbol: ["symbol", "instrument", "ticker", "tradingsymbol", "trading_symbol", "stock"],
+    quantity: ["quantity", "qty", "qty.", "shares", "netqty", "net_qty"],
+    average_price: [
+      "average_price",
+      "avg_price",
+      "avg. cost",
+      "avg cost",
+      "avgcost",
+      "average cost",
+      "buy avg",
+      "buy_avg",
+    ],
+    last_price: [
+      "last_price",
+      "ltp",
+      "last price",
+      "last_traded_price",
+      "close",
+      "cmp",
+      "market_price",
+      "price",
+    ],
+  };
+
+  // Detect common non-cash-equity derivatives/crypto instrument patterns
+  const NON_EQUITY_RE =
+    /(\d{2}[A-Z]{3}\d*(CE|PE|FUT)$|\b(FUT|PERP|SWAP)\b|-(USD|USDT|USDC|PERP)$|\d{6}[CP]\d{5,})/i;
+
+  function normHeader(raw) {
+    return String(raw ?? "")
+      .replace(/^\uFEFF/, "")
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, " ");
+  }
+
+  function parseCsvRows(text) {
+    const clean = String(text ?? "").replace(/^\uFEFF/, "");
+    const rows = [];
+    let row = [];
+    let field = "";
+    let inQuotes = false;
+
+    for (let i = 0; i < clean.length; i++) {
+      const ch = clean[i];
+      if (inQuotes) {
+        if (ch === '"') {
+          if (clean[i + 1] === '"') {
+            field += '"';
+            i++;
+          } else {
+            inQuotes = false;
+          }
+        } else {
+          field += ch;
+        }
+      } else if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === ",") {
+        row.push(field);
+        field = "";
+      } else if (ch === "\r") {
+        if (clean[i + 1] === "\n") i++;
+        row.push(field);
+        rows.push(row);
+        row = [];
+        field = "";
+      } else if (ch === "\n") {
+        row.push(field);
+        rows.push(row);
+        row = [];
+        field = "";
+      } else {
+        field += ch;
+      }
+    }
+    if (field.length > 0 || row.length > 0) {
+      row.push(field);
+      rows.push(row);
+    }
+    return { rows, unclosedQuote: inQuotes };
+  }
+
+  function parseNumericCell(raw, expectedCurrency) {
+    const original = String(raw ?? "").trim();
+    if (!original) return { ok: false, empty: true, value: null, currencyConflict: null };
+
+    let detectedCurrency = null;
+    if (/₹|\bINR\b|Rs\.?/i.test(original)) detectedCurrency = "INR";
+    if (/\$|\bUSD\b/i.test(original)) {
+      detectedCurrency = detectedCurrency ? "MIXED" : "USD";
+    }
+
+    let currencyConflict = null;
+    if (detectedCurrency === "MIXED") {
+      currencyConflict = `Mixed currency markers in value "${original}"`;
+    } else if (expectedCurrency && detectedCurrency && detectedCurrency !== expectedCurrency) {
+      currencyConflict = `Value "${original}" uses ${detectedCurrency} while snapshot currency is ${expectedCurrency}`;
+    }
+
+    const stripped = original
+      .replace(/[₹$,\s]/g, "")
+      .replace(/\b(INR|USD)\b/gi, "")
+      .replace(/^Rs\.?/i, "")
+      .trim();
+
+    if (!stripped || !/^[+-]?(\d+(\.\d+)?|\.\d+)$/.test(stripped)) {
+      return { ok: false, empty: false, value: null, currencyConflict };
+    }
+    const num = Number(stripped);
+    if (!Number.isFinite(num)) {
+      return { ok: false, empty: false, value: null, currencyConflict };
+    }
+    return { ok: true, empty: false, value: num, currencyConflict };
+  }
+
+  function mapHeaders(headerRow) {
+    const normalized = headerRow.map(normHeader);
+    const colIndex = {};
+    const matchedNames = {};
+
+    for (const [canonical, aliases] of Object.entries(HEADER_ALIASES)) {
+      const idx = normalized.findIndex((h) => aliases.includes(h));
+      if (idx !== -1) {
+        colIndex[canonical] = idx;
+        matchedNames[canonical] = headerRow[idx].trim();
+      }
+    }
+
+    let format = "custom";
+    if (
+      normalized.includes("symbol") &&
+      normalized.includes("quantity") &&
+      normalized.includes("average_price") &&
+      normalized.includes("last_price")
+    ) {
+      format = "Trading Desk Canonical (symbol,quantity,average_price,last_price)";
+    } else if (
+      normalized.includes("instrument") &&
+      (normalized.includes("qty.") || normalized.includes("qty")) &&
+      (normalized.includes("avg. cost") || normalized.includes("avg cost")) &&
+      normalized.includes("ltp")
+    ) {
+      format = "Zerodha Kite (Instrument,Qty.,Avg. cost,LTP)";
+    }
+
+    return { colIndex, matchedNames, format };
+  }
+
+  function parseHoldingsCsv(csvText, currency) {
+    const errors = [];
+    const warnings = [];
+    const holdings = [];
+
+    if (!csvText || !String(csvText).trim()) {
+      return {
+        ok: false,
+        format: null,
+        holdings: [],
+        errors: ["No CSV data provided. Upload or paste a cash-equity holdings CSV."],
+        warnings: [],
+        duplicates: [],
+        rowCount: 0,
+      };
+    }
+
+    const { rows, unclosedQuote } = parseCsvRows(csvText);
+    if (unclosedQuote) {
+      errors.push("Malformed CSV: unclosed quote detected.");
+    }
+
+    const nonEmptyRows = [];
+    rows.forEach((r, idx) => {
+      if (r.some((cell) => String(cell).trim() !== "")) {
+        nonEmptyRows.push({ line: idx + 1, cells: r });
+      }
+    });
+
+    if (nonEmptyRows.length < 2) {
+      return {
+        ok: false,
+        format: null,
+        holdings: [],
+        errors: [
+          "CSV must contain a header row and at least one holding row (expected symbol,quantity,average_price,last_price or Instrument,Qty.,Avg. cost,LTP).",
+        ],
+        warnings,
+        duplicates: [],
+        rowCount: 0,
+      };
+    }
+
+    const headerInfo = mapHeaders(nonEmptyRows[0].cells);
+    const { colIndex, format } = headerInfo;
+
+    const requiredCols = ["symbol", "quantity", "last_price"];
+    const missingRequired = requiredCols.filter((c) => colIndex[c] === undefined);
+    if (missingRequired.length > 0) {
+      return {
+        ok: false,
+        format: null,
+        holdings: [],
+        errors: [
+          `Missing required CSV header(s): ${missingRequired.join(", ")}. Supported headers: Trading Desk (symbol,quantity,average_price,last_price) or Zerodha Kite (Instrument,Qty.,Avg. cost,LTP).`,
+        ],
+        warnings,
+        duplicates: [],
+        rowCount: 0,
+      };
+    }
+
+    if (colIndex.average_price === undefined) {
+      warnings.push("Optional column average_price / Avg. cost not found — unrealized P&L will be omitted.");
+    }
+
+    const seenSymbols = new Map();
+    const duplicates = [];
+
+    for (let i = 1; i < nonEmptyRows.length; i++) {
+      const { line, cells } = nonEmptyRows[i];
+      const rawSym = String(cells[colIndex.symbol] ?? "").trim();
+      const sym = rawSym.toUpperCase();
+
+      if (!sym) {
+        errors.push(`Row ${line}: missing symbol / instrument name.`);
+        continue;
+      }
+
+      // Track duplicate symbols (fail-closed: never silently overwrite or merge)
+      if (seenSymbols.has(sym)) {
+        const firstLine = seenSymbols.get(sym);
+        duplicates.push({ symbol: sym, lines: [firstLine, line] });
+        errors.push(
+          `Row ${line} (${sym}): duplicate symbol also found on row ${firstLine}. Consolidate duplicate rows in your CSV before running preflight.`
+        );
+      } else {
+        seenSymbols.set(sym, line);
+      }
+
+      if (NON_EQUITY_RE.test(sym)) {
+        errors.push(
+          `Row ${line} (${sym}): looks like a derivative/F&O/crypto instrument. This preflight is bounded to long-only cash equities.`
+        );
+      }
+
+      const qtyRes = parseNumericCell(cells[colIndex.quantity], currency);
+      if (qtyRes.currencyConflict) {
+        errors.push(`Row ${line} (${sym}) quantity: ${qtyRes.currencyConflict}.`);
+      }
+      if (!qtyRes.ok) {
+        errors.push(
+          `Row ${line} (${sym}): invalid or missing quantity (${JSON.stringify(cells[colIndex.quantity] ?? "")}).`
+        );
+      } else if (qtyRes.value < 0) {
+        errors.push(
+          `Row ${line} (${sym}): negative quantity (${qtyRes.value}) indicates a short position. Bounded to long-only cash equities.`
+        );
+      } else if (qtyRes.value === 0) {
+        warnings.push(`Row ${line} (${sym}): quantity is 0 (zero-share row included at 0 value).`);
+      } else if (currency === "INR" && !Number.isInteger(qtyRes.value)) {
+        warnings.push(
+          `Row ${line} (${sym}): fractional quantity (${qtyRes.value}) in INR cash equity — verify broker export.`
+        );
+      }
+
+      const ltpRes = parseNumericCell(cells[colIndex.last_price], currency);
+      if (ltpRes.currencyConflict) {
+        errors.push(`Row ${line} (${sym}) last_price: ${ltpRes.currencyConflict}.`);
+      }
+      if (!ltpRes.ok || ltpRes.value <= 0) {
+        errors.push(
+          `Row ${line} (${sym}): missing or non-positive last_price/LTP (${JSON.stringify(cells[colIndex.last_price] ?? "")}) — cannot value holding.`
+        );
+      }
+
+      let avgPrice = null;
+      if (colIndex.average_price !== undefined) {
+        const avgRes = parseNumericCell(cells[colIndex.average_price], currency);
+        if (avgRes.currencyConflict) {
+          errors.push(`Row ${line} (${sym}) average_price: ${avgRes.currencyConflict}.`);
+        }
+        if (avgRes.empty) {
+          warnings.push(`Row ${line} (${sym}): average_price is blank — unrealized P&L omitted for this row.`);
+        } else if (!avgRes.ok || avgRes.value < 0) {
+          warnings.push(
+            `Row ${line} (${sym}): invalid average_price (${JSON.stringify(cells[colIndex.average_price] ?? "")}) — unrealized P&L omitted.`
+          );
+        } else {
+          avgPrice = avgRes.value;
+        }
+      }
+
+      if (qtyRes.ok && qtyRes.value >= 0 && ltpRes.ok && ltpRes.value > 0) {
+        const marketValue = qtyRes.value * ltpRes.value;
+        holdings.push({
+          line,
+          symbol: sym,
+          quantity: qtyRes.value,
+          average_price: avgPrice,
+          last_price: ltpRes.value,
+          market_value: marketValue,
+          unrealized_pnl: avgPrice !== null ? (ltpRes.value - avgPrice) * qtyRes.value : null,
+        });
+      }
+    }
+
+    return {
+      ok: errors.length === 0 && holdings.length > 0,
+      format,
+      matchedHeaders: headerInfo.matchedNames,
+      holdings,
+      errors,
+      warnings,
+      duplicates,
+      rowCount: nonEmptyRows.length - 1,
+    };
+  }
+
+  function parseOptionalNumber(raw, label, { allowZero = false, min = 0, max = Infinity } = {}) {
+    const s = String(raw ?? "").trim();
+    if (!s) return { provided: false, ok: true, value: null, error: null };
+    const cleaned = s.replace(/,/g, "");
+    if (!/^[+-]?(\d+(\.\d+)?|\.\d+)$/.test(cleaned)) {
+      return { provided: true, ok: false, value: null, error: `${label} must be a valid number.` };
+    }
+    const n = Number(cleaned);
+    if (!Number.isFinite(n)) {
+      return { provided: true, ok: false, value: null, error: `${label} must be finite.` };
+    }
+    if (allowZero ? n < min : n <= min) {
+      return {
+        provided: true,
+        ok: false,
+        value: null,
+        error: allowZero ? `${label} must be >= ${min}.` : `${label} must be > ${min}.`,
+      };
+    }
+    if (n > max) {
+      return { provided: true, ok: false, value: null, error: `${label} must be <= ${max}.` };
+    }
+    return { provided: true, ok: true, value: n, error: null };
+  }
+
+  function evaluateFreshness(snapshotTimestamp, nowMs) {
+    const raw = String(snapshotTimestamp ?? "").trim();
+    if (!raw) {
+      return {
+        status: "UNVERIFIED",
+        ageMinutes: null,
+        message: "Snapshot timestamp not provided — holdings and LTP prices may be stale.",
+      };
+    }
+    const parsed = Date.parse(raw);
+    if (!Number.isFinite(parsed)) {
+      return {
+        status: "INVALID",
+        ageMinutes: null,
+        message: `Snapshot timestamp "${raw}" could not be parsed.`,
+      };
+    }
+    const refNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+    const diffMs = refNow - parsed;
+    const ageMin = diffMs / 60000;
+    if (diffMs < -60000) {
+      return {
+        status: "FUTURE",
+        ageMinutes: ageMin,
+        message: "Snapshot timestamp is in the future — verify your clock or export timestamp.",
+      };
+    }
+    if (ageMin > 1440) {
+      const days = (ageMin / 1440).toFixed(1);
+      return {
+        status: "STALE",
+        ageMinutes: ageMin,
+        message: `Snapshot is ${days} days old — prices, holdings, and cash may have changed materially.`,
+      };
+    }
+    if (ageMin > 15) {
+      return {
+        status: "AGING",
+        ageMinutes: ageMin,
+        message: `Snapshot is ${Math.round(ageMin)} minutes old — intraday prices and cash may have moved.`,
+      };
+    }
+    return {
+      status: "FRESH",
+      ageMinutes: Math.max(0, ageMin),
+      message: `Snapshot timestamp is ${Math.max(0, Math.round(ageMin))} min old.`,
+    };
+  }
+
+  function evaluatePreflight(input) {
+    const blockers = [];
+    const warnings = [];
+    const breaches = [];
+    const checksPassed = [];
+    const uncheckedLimits = [];
+
+    const currency = input?.currency;
+    if (!currency || !CURRENCIES[currency]) {
+      blockers.push("Select an explicit snapshot currency (INR or USD). TradeGate will not guess currency.");
+    }
+
+    const csvResult = input?.csvResult || parseHoldingsCsv(input?.csvText || "", currency);
+    if (csvResult.errors && csvResult.errors.length > 0) {
+      blockers.push(...csvResult.errors);
+    }
+    if (csvResult.warnings && csvResult.warnings.length > 0) {
+      warnings.push(...csvResult.warnings);
+    }
+
+    const cashParsed = parseOptionalNumber(input?.availableCash, "Available cash", {
+      allowZero: true,
+      min: 0,
+    });
+    if (!cashParsed.provided) {
+      blockers.push("Enter your available cash balance (0 or greater). TradeGate does not invent cash balances.");
+    } else if (!cashParsed.ok) {
+      blockers.push(cashParsed.error);
+    }
+
+    const feeBpsParsed = parseOptionalNumber(input?.feeBps, "Estimated fees/slippage (bps)", {
+      allowZero: true,
+      min: 0,
+      max: 1000,
+    });
+    if (!feeBpsParsed.ok) blockers.push(feeBpsParsed.error);
+    const feeBps = feeBpsParsed.provided && feeBpsParsed.ok ? feeBpsParsed.value : 0;
+
+    // Proposed trade validation
+    const side = String(input?.trade?.side ?? "").trim().toUpperCase();
+    if (side !== "BUY" && side !== "SELL") {
+      blockers.push("Select proposed trade side (BUY or SELL).");
+    }
+
+    const symbol = String(input?.trade?.symbol ?? "").trim().toUpperCase();
+    if (!symbol) {
+      blockers.push("Enter a proposed trade symbol.");
+    } else if (NON_EQUITY_RE.test(symbol)) {
+      blockers.push(
+        `Proposed symbol "${symbol}" looks like a derivative/F&O/crypto instrument. Bounded to long-only cash equities.`
+      );
+    }
+
+    const qtyParsed = parseOptionalNumber(input?.trade?.quantity, "Proposed quantity", {
+      allowZero: false,
+      min: 0,
+    });
+    if (!qtyParsed.provided) {
+      blockers.push("Enter a proposed trade quantity (> 0).");
+    } else if (!qtyParsed.ok) {
+      blockers.push(qtyParsed.error);
+    } else if (currency === "INR" && !Number.isInteger(qtyParsed.value)) {
+      warnings.push(`Proposed quantity (${qtyParsed.value}) is fractional for an INR cash-equity order.`);
+    }
+
+    const priceParsed = parseOptionalNumber(input?.trade?.price, "Proposed reference/limit price", {
+      allowZero: false,
+      min: 0,
+    });
+    if (!priceParsed.provided) {
+      blockers.push("Enter a proposed reference/limit price (> 0). TradeGate does not fetch or invent market prices.");
+    } else if (!priceParsed.ok) {
+      blockers.push(priceParsed.error);
+    }
+
+    // User-supplied limits (all optional, never invented)
+    const limPosPct = parseOptionalNumber(input?.limits?.maxPositionWeightPct, "Max single-position weight (%)", {
+      allowZero: false,
+      min: 0,
+      max: 100,
+    });
+    const limOrdPct = parseOptionalNumber(input?.limits?.maxOrderPctEquity, "Max single-order % of equity", {
+      allowZero: false,
+      min: 0,
+      max: 100,
+    });
+    const limOrdNotional = parseOptionalNumber(input?.limits?.maxOrderNotional, "Max single-order notional", {
+      allowZero: false,
+      min: 0,
+    });
+    const limGrossPct = parseOptionalNumber(input?.limits?.maxGrossExposurePct, "Max total equity invested (%)", {
+      allowZero: false,
+      min: 0,
+      max: 100,
+    });
+    const limMinCash = parseOptionalNumber(input?.limits?.minCashReserve, "Min cash reserve", {
+      allowZero: true,
+      min: 0,
+    });
+
+    for (const lp of [limPosPct, limOrdPct, limOrdNotional, limGrossPct, limMinCash]) {
+      if (!lp.ok) blockers.push(lp.error);
+    }
+
+    const freshness = evaluateFreshness(input?.snapshotTimestamp, input?.nowMs);
+    if (freshness.status !== "FRESH") {
+      warnings.push(freshness.message);
+    }
+
+    if (blockers.length > 0) {
+      return {
+        status: "CANNOT_EVALUATE",
+        verdictLabel: "CANNOT EVALUATE — FIX INPUTS",
+        currency: currency || null,
+        freshness,
+        blockers,
+        warnings,
+        breaches: [],
+        checksPassed: [],
+        uncheckedLimits: [],
+        metrics: null,
+        csvResult,
+      };
+    }
+
+    // Exact before/after portfolio math
+    const holdings = csvResult.holdings;
+    const cashBefore = cashParsed.value;
+    const holdingsValBefore = holdings.reduce((acc, h) => acc + h.market_value, 0);
+    const equityBefore = cashBefore + holdingsValBefore;
+
+    if (equityBefore <= 0) {
+      return {
+        status: "CANNOT_EVALUATE",
+        verdictLabel: "CANNOT EVALUATE — ZERO EQUITY",
+        currency,
+        freshness,
+        blockers: ["Total portfolio equity (cash + holdings) is 0 — cannot compute percentage exposure."],
+        warnings,
+        breaches: [],
+        checksPassed: [],
+        uncheckedLimits: [],
+        metrics: null,
+        csvResult,
+      };
+    }
+
+    const existing = holdings.find((h) => h.symbol === symbol) || null;
+    const symQtyBefore = existing ? existing.quantity : 0;
+    const symValBefore = existing ? existing.market_value : 0;
+    const symWeightBeforePct = (symValBefore / equityBefore) * 100;
+    const grossBeforePct = (holdingsValBefore / equityBefore) * 100;
+
+    const tradeQty = qtyParsed.value;
+    const tradePrice = priceParsed.value;
+    const orderNotional = tradeQty * tradePrice;
+    const estimatedFee = orderNotional * (feeBps / 10000);
+    const orderPctEquity = (orderNotional / equityBefore) * 100;
+
+    if (existing && Math.abs(tradePrice - existing.last_price) / existing.last_price > 0.0001) {
+      const diffPct = (((tradePrice - existing.last_price) / existing.last_price) * 100).toFixed(2);
+      const sign = Number(diffPct) > 0 ? "+" : "";
+      warnings.push(
+        `Proposed price (${tradePrice}) differs from CSV LTP (${existing.last_price}) by ${sign}${diffPct}%. Existing shares remain valued at CSV LTP (no phantom re-marking).`
+      );
+    }
+
+    let cashAfter;
+    let cashDelta;
+    let symQtyAfter;
+    let symValAfter;
+    let holdingsValAfter;
+    let equityAfter;
+
+    if (side === "BUY") {
+      cashDelta = -(orderNotional + estimatedFee);
+      cashAfter = cashBefore + cashDelta;
+      symQtyAfter = symQtyBefore + tradeQty;
+      symValAfter = symValBefore + orderNotional;
+      holdingsValAfter = holdingsValBefore + orderNotional;
+      equityAfter = cashAfter + holdingsValAfter;
+    } else {
+      // SELL (long-only cash equity)
+      cashDelta = orderNotional - estimatedFee;
+      cashAfter = cashBefore + cashDelta;
+      symQtyAfter = symQtyBefore - tradeQty;
+      const soldBookVal = existing ? tradeQty * existing.last_price : 0;
+      symValAfter = Math.max(0, symValBefore - soldBookVal);
+      holdingsValAfter = Math.max(0, holdingsValBefore - soldBookVal);
+      equityAfter = cashAfter + holdingsValAfter;
+
+      if (tradeQty > symQtyBefore) {
+        breaches.push({
+          code: "EXCEEDS_HELD_QUANTITY",
+          label: "Long-Only Sell Bound",
+          reason: `Proposed SELL of ${tradeQty} ${symbol} exceeds held quantity (${symQtyBefore}). Short selling is outside supported long-only cash equities.`,
+        });
+      } else {
+        checksPassed.push({
+          code: "LONG_ONLY_SELL_OK",
+          label: "Long-Only Sell Bound",
+          detail: `Selling ${tradeQty} of ${symQtyBefore} held ${symbol} (${symQtyAfter} remaining).`,
+        });
+      }
+    }
+
+    const symWeightAfterPct = equityAfter > 0 ? (symValAfter / equityAfter) * 100 : 0;
+    const grossAfterPct = equityAfter > 0 ? (holdingsValAfter / equityAfter) * 100 : 0;
+
+    // Cash sufficiency for BUY
+    if (side === "BUY") {
+      if (cashAfter < -1e-9) {
+        const shortfall = Math.abs(cashAfter);
+        breaches.push({
+          code: "INSUFFICIENT_CASH",
+          label: "Available Cash (Long-Only)",
+          reason: `Order + est. fees (${(orderNotional + estimatedFee).toFixed(2)}) exceeds available cash (${cashBefore.toFixed(2)}) by ${shortfall.toFixed(2)}. Margin/leverage is not supported in cash-equity preflight.`,
+        });
+      } else {
+        checksPassed.push({
+          code: "CASH_SUFFICIENT",
+          label: "Available Cash (Long-Only)",
+          detail: `Remaining cash after trade: ${cashAfter.toFixed(2)}.`,
+        });
+      }
+    }
+
+    // Build post-trade holdings table first so all limit checks use the exact same
+    // post-trade valuation and equity as the displayed concentration table.
+    const afterHoldings = holdings.map((h) => {
+      if (h.symbol !== symbol) {
+        return {
+          symbol: h.symbol,
+          qtyBefore: h.quantity,
+          qtyAfter: h.quantity,
+          valBefore: h.market_value,
+          valAfter: h.market_value,
+          weightBeforePct: (h.market_value / equityBefore) * 100,
+          weightAfterPct: equityAfter > 0 ? (h.market_value / equityAfter) * 100 : 0,
+        };
+      }
+      return {
+        symbol: h.symbol,
+        qtyBefore: h.quantity,
+        qtyAfter: symQtyAfter,
+        valBefore: h.market_value,
+        valAfter: symValAfter,
+        weightBeforePct: symWeightBeforePct,
+        weightAfterPct: symWeightAfterPct,
+      };
+    });
+
+    if (!existing && side === "BUY") {
+      afterHoldings.push({
+        symbol,
+        qtyBefore: 0,
+        qtyAfter: symQtyAfter,
+        valBefore: 0,
+        valAfter: symValAfter,
+        weightBeforePct: 0,
+        weightAfterPct: symWeightAfterPct,
+      });
+    }
+
+    afterHoldings.sort((a, b) => b.weightAfterPct - a.weightAfterPct);
+
+    // Evaluate user-supplied limits
+    let customLimitCount = 0;
+
+    if (limPosPct.provided) {
+      customLimitCount++;
+      const cap = limPosPct.value;
+      const EPS = 1e-9;
+      const remainingHoldings = afterHoldings.filter((h) => h.qtyAfter > 1e-12);
+      const posBreaches = [];
+      const curedHoldings = [];
+
+      for (const h of afterHoldings) {
+        const wasOver = h.weightBeforePct > cap + EPS;
+        const isRemaining = h.qtyAfter > 1e-12;
+        const isOverAfter = isRemaining && h.weightAfterPct > cap + EPS;
+
+        if (isOverAfter) {
+          const deltaPct = h.weightAfterPct - h.weightBeforePct;
+          const isTraded = h.symbol === symbol;
+          let classification;
+          let label;
+          let reason;
+
+          if (!wasOver) {
+            classification = "NEW_BREACH";
+            label = "Max Single-Position Weight (New)";
+            reason = isTraded
+              ? `New breach caused by proposed trade: ${h.symbol} rises from ${h.weightBeforePct.toFixed(2)}% to ${h.weightAfterPct.toFixed(2)}% vs your ${cap.toFixed(2)}% cap.`
+              : `New breach on non-traded holding ${h.symbol}: rises from ${h.weightBeforePct.toFixed(2)}% to ${h.weightAfterPct.toFixed(2)}% vs your ${cap.toFixed(2)}% cap due to lower post-trade equity.`;
+          } else if (deltaPct > EPS) {
+            classification = "WORSENED_BREACH";
+            label = "Max Single-Position Weight (Worsened)";
+            reason = isTraded
+              ? `Pre-existing breach worsened by proposed trade: ${h.symbol} increases from ${h.weightBeforePct.toFixed(2)}% to ${h.weightAfterPct.toFixed(2)}% vs your ${cap.toFixed(2)}% cap.`
+              : `Pre-existing breach on non-traded holding ${h.symbol} worsened from ${h.weightBeforePct.toFixed(2)}% to ${h.weightAfterPct.toFixed(2)}% vs your ${cap.toFixed(2)}% cap due to lower post-trade equity.`;
+          } else if (deltaPct < -EPS) {
+            classification = "PRE_EXISTING_IMPROVING";
+            label = "Max Single-Position Weight (Pre-Existing · Improving)";
+            reason = isTraded
+              ? `Pre-existing breach — improving but still over cap: proposed SELL reduces ${h.symbol} from ${h.weightBeforePct.toFixed(2)}% to ${h.weightAfterPct.toFixed(2)}%, still above your ${cap.toFixed(2)}% cap (not caused by this reducing trade).`
+              : `Pre-existing breach on non-traded holding ${h.symbol} — improving from ${h.weightBeforePct.toFixed(2)}% to ${h.weightAfterPct.toFixed(2)}% but still above your ${cap.toFixed(2)}% cap (not caused by this trade).`;
+          } else {
+            classification = "PRE_EXISTING_UNCHANGED";
+            label = "Max Single-Position Weight (Pre-Existing)";
+            reason = `Pre-existing breach on ${h.symbol}: remains at ${h.weightAfterPct.toFixed(2)}% (unchanged from ${h.weightBeforePct.toFixed(2)}%) vs your ${cap.toFixed(2)}% cap — not caused by this trade.`;
+          }
+
+          posBreaches.push({
+            code: "MAX_POSITION_WEIGHT",
+            symbol: h.symbol,
+            classification,
+            label,
+            reason,
+          });
+        } else if (wasOver) {
+          const exitNote = !isRemaining
+            ? `${h.symbol} (full exit: ${h.weightBeforePct.toFixed(2)}% → 0.00%)`
+            : `${h.symbol} (${h.weightBeforePct.toFixed(2)}% → ${h.weightAfterPct.toFixed(2)}%)`;
+          curedHoldings.push({ symbol: h.symbol, fullExit: !isRemaining, summary: exitNote });
+        }
+      }
+
+      if (posBreaches.length > 0) {
+        breaches.push(...posBreaches);
+        if (curedHoldings.length > 0) {
+          checksPassed.push({
+            code: "MAX_POSITION_WEIGHT_CURED",
+            label: "Max Single-Position Weight (Cured)",
+            detail: `Cured pre-existing breach on ${curedHoldings.map((c) => c.summary).join(", ")}, but ${posBreaches.length} other holding${posBreaches.length === 1 ? "" : "s"} remain above ${cap.toFixed(2)}%.`,
+          });
+        }
+      } else {
+        const topRem = remainingHoldings[0] || null;
+        const largestText = topRem
+          ? `largest remaining: ${topRem.symbol} ${topRem.weightAfterPct.toFixed(2)}%`
+          : "0 remaining holdings";
+        const curedText =
+          curedHoldings.length > 0
+            ? ` — cured pre-existing breach on ${curedHoldings.map((c) => c.summary).join(", ")}`
+            : "";
+        checksPassed.push({
+          code: "MAX_POSITION_WEIGHT",
+          label: "Max Single-Position Weight",
+          detail: `All ${remainingHoldings.length} remaining post-trade holding${remainingHoldings.length === 1 ? "" : "s"} <= ${cap.toFixed(2)}% cap (${largestText})${curedText}.`,
+        });
+      }
+    } else {
+      uncheckedLimits.push("Max single-position weight (%)");
+    }
+
+    if (limOrdPct.provided) {
+      customLimitCount++;
+      if (orderPctEquity > limOrdPct.value + 1e-9) {
+        breaches.push({
+          code: "MAX_ORDER_PCT_EQUITY",
+          label: "Max Single-Order % of Equity",
+          reason: `Order notional is ${orderPctEquity.toFixed(2)}% of pre-trade equity vs your ${limOrdPct.value.toFixed(2)}% limit.`,
+        });
+      } else {
+        checksPassed.push({
+          code: "MAX_ORDER_PCT_EQUITY",
+          label: "Max Single-Order % of Equity",
+          detail: `Order notional ${orderPctEquity.toFixed(2)}% <= ${limOrdPct.value.toFixed(2)}% limit.`,
+        });
+      }
+    } else {
+      uncheckedLimits.push("Max single-order % of equity");
+    }
+
+    if (limOrdNotional.provided) {
+      customLimitCount++;
+      if (orderNotional > limOrdNotional.value + 1e-9) {
+        breaches.push({
+          code: "MAX_ORDER_NOTIONAL",
+          label: "Max Single-Order Notional",
+          reason: `Order notional (${orderNotional.toFixed(2)}) exceeds your ${limOrdNotional.value.toFixed(2)} cap.`,
+        });
+      } else {
+        checksPassed.push({
+          code: "MAX_ORDER_NOTIONAL",
+          label: "Max Single-Order Notional",
+          detail: `Order notional ${orderNotional.toFixed(2)} <= ${limOrdNotional.value.toFixed(2)} cap.`,
+        });
+      }
+    } else {
+      uncheckedLimits.push("Max single-order notional");
+    }
+
+    if (limGrossPct.provided) {
+      customLimitCount++;
+      if (grossAfterPct > limGrossPct.value + 1e-9) {
+        breaches.push({
+          code: "MAX_GROSS_EXPOSURE",
+          label: "Max Total Equity Invested",
+          reason: `Post-trade invested exposure would be ${grossAfterPct.toFixed(2)}% vs your ${limGrossPct.value.toFixed(2)}% limit.`,
+        });
+      } else {
+        checksPassed.push({
+          code: "MAX_GROSS_EXPOSURE",
+          label: "Max Total Equity Invested",
+          detail: `Post-trade invested exposure ${grossAfterPct.toFixed(2)}% <= ${limGrossPct.value.toFixed(2)}% limit.`,
+        });
+      }
+    } else {
+      uncheckedLimits.push("Max total equity invested (%)");
+    }
+
+    if (limMinCash.provided) {
+      customLimitCount++;
+      if (cashAfter < limMinCash.value - 1e-9) {
+        breaches.push({
+          code: "MIN_CASH_RESERVE",
+          label: "Min Cash Reserve",
+          reason: `Post-trade cash (${cashAfter.toFixed(2)}) falls below your minimum reserve of ${limMinCash.value.toFixed(2)}.`,
+        });
+      } else {
+        checksPassed.push({
+          code: "MIN_CASH_RESERVE",
+          label: "Min Cash Reserve",
+          detail: `Post-trade cash ${cashAfter.toFixed(2)} >= ${limMinCash.value.toFixed(2)} reserve.`,
+        });
+      }
+    } else {
+      uncheckedLimits.push("Min cash reserve");
+    }
+
+    let status;
+    let verdictLabel;
+    if (breaches.length > 0) {
+      status = "BREACH";
+      verdictLabel = "LIMIT BREACH DETECTED (INFORMATIONAL)";
+    } else if (customLimitCount === 0) {
+      status = "NO_LIMITS_SET";
+      verdictLabel = "EXPOSURE COMPUTED — NO CUSTOM LIMITS SET (INFORMATIONAL)";
+    } else {
+      status = "WITHIN_LIMITS";
+      verdictLabel = "WITHIN USER LIMITS (INFORMATIONAL)";
+    }
+
+    const feeAssumption =
+      feeBps > 0
+        ? `Estimated fees/slippage applied at ${feeBps} bps (${estimatedFee.toFixed(2)}). Actual brokerage, STT/stamp duty, exchange/SEBI/SEC charges, and market impact may differ.`
+        : "0 bps fees/slippage assumed — brokerage, STT/stamp duty, exchange/SEBI/SEC fees, taxes, and bid-ask slippage are NOT deducted.";
+
+    return {
+      status,
+      verdictLabel,
+      currency,
+      freshness,
+      blockers: [],
+      warnings,
+      breaches,
+      checksPassed,
+      uncheckedLimits,
+      customLimitCount,
+      feeAssumption,
+      metrics: {
+        symbol,
+        side,
+        tradeQty,
+        tradePrice,
+        orderNotional,
+        feeBps,
+        estimatedFee,
+        orderPctEquity,
+        cashBefore,
+        cashDelta,
+        cashAfter,
+        holdingsValBefore,
+        holdingsValAfter,
+        equityBefore,
+        equityAfter,
+        grossBeforePct,
+        grossAfterPct,
+        symQtyBefore,
+        symQtyAfter,
+        symValBefore,
+        symValAfter,
+        symWeightBeforePct,
+        symWeightAfterPct,
+        topPositionAfter: afterHoldings[0] || null,
+        afterHoldings,
+      },
+      csvResult,
+    };
+  }
+
+  function formatCurrency(value, currencyCode) {
+    const num = Number(value);
+    if (!Number.isFinite(num)) return "--";
+    const meta = CURRENCIES[currencyCode] || CURRENCIES.USD;
+    const absStr = Math.abs(num).toLocaleString(meta.locale, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+    return (num < 0 ? "-" : "") + meta.symbol + absStr;
+  }
+
+  const api = {
+    CURRENCIES,
+    parseHoldingsCsv,
+    evaluatePreflight,
+    evaluateFreshness,
+    formatCurrency,
+  };
+
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = api;
+  }
+  if (root) {
+    root.TradeGatePreflight = api;
+  }
+})(typeof window !== "undefined" ? window : globalThis);

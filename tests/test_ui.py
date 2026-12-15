@@ -296,6 +296,17 @@ def test_ui_live_policy_audit_download_and_mcp_config(ui_server: tuple[str, Path
     assert "frame-ancestors 'none'" in csp
     assert "tradegate-mcp" in mcp["local_mcp_json"]
     assert "alpaca-paper" in mcp["alpaca_mcp_json"]
+    assert "Option A: Published PyPI" in mcp["local_paper_quickstart"]
+    assert "Option B: From this source checkout" in mcp["local_paper_quickstart"]
+    assert "tradegate doctor --config policy.yaml --verify" in mcp["local_paper_quickstart"]
+    assert "simulation" in mcp["simulation_notice"].lower()
+
+    # HTML clearly distinguishes hosted paper simulation from local verification & offers 1-click safe example
+    with urllib.request.urlopen(f"{base_url}/", timeout=10) as html_resp:  # noqa: S310
+        html_text = html_resp.read().decode("utf-8")
+    assert "Hosted Paper Simulation" in html_text
+    assert "Hosted Simulation vs. Local Verification" in html_text
+    assert "Try Safe Paper Example" in html_text
 
     # HEAD /healthz works for load-balancer probes with empty body
     head_req = urllib.request.Request(f"{base_url}/healthz", method="HEAD")  # noqa: S310
@@ -665,3 +676,161 @@ def test_ui_chaos_agent_arena_og_image_and_healthz_metrics(ui_server: tuple[str,
     assert status == 200
     assert h2["demo_runs"] == 6
     assert h2["attacks_blocked"] == 6
+
+
+def test_ui_primary_read_only_order_preflight_entry_and_asset(ui_server: tuple[str, Path]) -> None:
+    base_url, _ = ui_server
+
+    status, html = _http_request(base_url, "GET", "/")
+    assert status == 200
+    assert 'id="preflightView"' in html
+    assert 'id="sandboxView" class="sandbox-view" hidden' in html
+    assert 'id="modePreflightBtn" class="active"' in html
+    assert 'id="modeSandboxBtn"' in html
+    assert "/assets/preflight.js" in html
+    assert "symbol,quantity,average_price,last_price" in html
+    assert "Instrument,Qty.,Avg. cost,LTP" in html
+    assert "Informational only" in html
+
+    status, pf_js, pf_hdrs = _http_request_full(base_url, "GET", "/assets/preflight.js")
+    assert status == 200
+    assert "javascript" in pf_hdrs.get("content-type", "")
+    assert "parseHoldingsCsv" in pf_js
+    assert "evaluatePreflight" in pf_js
+    # Privacy check: preflight engine must not call fetch, XMLHttpRequest, or browser storage
+    assert "fetch(" not in pf_js
+    assert "XMLHttpRequest" not in pf_js
+    assert "localStorage" not in pf_js
+    assert "sessionStorage" not in pf_js
+
+
+def test_preflight_single_position_cap_evaluates_all_remaining_holdings() -> None:
+    """Regression suite for portfolio-wide Max Single-Position Weight evaluation."""
+    import shutil
+    import subprocess
+
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node not available in PATH")
+
+    preflight_path = Path(__file__).resolve().parents[1] / "src" / "tradegate" / "ui" / "static" / "preflight.js"
+    script = f"""
+const assert = require("assert");
+const pf = require({json.dumps(str(preflight_path))});
+
+const usdCsv = "symbol,quantity,average_price,last_price\\r\\nAAPL,0.125,200.4,210.8\\r\\nMSFT,1.5,400.2,410.6\\r\\n";
+const inrCsv = "symbol,quantity,average_price,last_price\\r\\nM&M,3,1500.25,1600.5\\r\\nRELIANCE,2,2500,2400\\r\\n";
+
+// 1. Exact USD handoff with maxPos=20%: MSFT (61.59%) MUST breach even though AAPL (13.175%) is <= 20%
+const rUsd20 = pf.evaluatePreflight({{
+  currency: "USD",
+  snapshotTimestamp: "2026-12-15T10:00",
+  csvText: usdCsv,
+  availableCash: "357.75",
+  limits: {{ maxPositionWeightPct: "20", maxOrderPctEquity: "15", maxGrossExposurePct: "80", minCashReserve: "200" }},
+  trade: {{ side: "BUY", symbol: "AAPL", quantity: "0.5", price: "210.8" }},
+}});
+assert.strictEqual(rUsd20.status, "BREACH");
+const msftBreach = rUsd20.breaches.find((b) => b.code === "MAX_POSITION_WEIGHT" && b.symbol === "MSFT");
+assert.ok(msftBreach, "MSFT must be flagged over 20% cap");
+assert.strictEqual(msftBreach.classification, "PRE_EXISTING_UNCHANGED");
+assert.ok(msftBreach.reason.includes("61.59%") && msftBreach.reason.includes("not caused by this trade"));
+assert.ok(!rUsd20.breaches.some((b) => b.symbol === "AAPL"), "AAPL (13.175%) must not breach 20%");
+
+// 2. Genuine pass on exact USD handoff with maxPos=65%
+const rUsd65 = pf.evaluatePreflight({{
+  currency: "USD",
+  snapshotTimestamp: "2026-12-15T10:00",
+  csvText: usdCsv,
+  availableCash: "357.75",
+  limits: {{ maxPositionWeightPct: "65", maxOrderPctEquity: "15", maxGrossExposurePct: "80", minCashReserve: "200" }},
+  trade: {{ side: "BUY", symbol: "AAPL", quantity: "0.5", price: "210.8" }},
+}});
+assert.strictEqual(rUsd65.status, "WITHIN_LIMITS");
+assert.strictEqual(rUsd65.breaches.length, 0);
+const passPos = rUsd65.checksPassed.find((c) => c.code === "MAX_POSITION_WEIGHT");
+assert.ok(passPos && passPos.detail.includes("MSFT 61.59%"));
+
+// 3. New breach (INR handoff maxPos=35%) vs Worsened + Pre-existing (INR handoff maxPos=20%)
+const rInrNew = pf.evaluatePreflight({{
+  currency: "INR",
+  snapshotTimestamp: "2026-12-15T10:00",
+  csvText: inrCsv,
+  availableCash: "10398.50",
+  limits: {{ maxPositionWeightPct: "35", maxOrderPctEquity: "25", maxGrossExposurePct: "70", minCashReserve: "5000" }},
+  trade: {{ side: "BUY", symbol: "M&M", quantity: "2", price: "1600.5" }},
+}});
+assert.strictEqual(rInrNew.status, "BREACH");
+assert.strictEqual(rInrNew.breaches.length, 1);
+assert.strictEqual(rInrNew.breaches[0].symbol, "M&M");
+assert.strictEqual(rInrNew.breaches[0].classification, "NEW_BREACH");
+
+const rInrWorsened = pf.evaluatePreflight({{
+  currency: "INR",
+  csvText: inrCsv,
+  availableCash: "10398.50",
+  limits: {{ maxPositionWeightPct: "20" }},
+  trade: {{ side: "BUY", symbol: "M&M", quantity: "2", price: "1600.5" }},
+}});
+assert.strictEqual(rInrWorsened.status, "BREACH");
+assert.strictEqual(rInrWorsened.breaches.find((b) => b.symbol === "M&M").classification, "WORSENED_BREACH");
+assert.strictEqual(rInrWorsened.breaches.find((b) => b.symbol === "RELIANCE").classification, "PRE_EXISTING_UNCHANGED");
+
+// 4. Improving-but-still-over: SELL 0.5 MSFT reduces 61.59% -> 41.06% (still > 20%), not blamed on reducing trade
+const rImproving = pf.evaluatePreflight({{
+  currency: "USD",
+  csvText: usdCsv,
+  availableCash: "357.75",
+  limits: {{ maxPositionWeightPct: "20" }},
+  trade: {{ side: "SELL", symbol: "MSFT", quantity: "0.5", price: "410.6" }},
+}});
+assert.strictEqual(rImproving.status, "BREACH");
+assert.strictEqual(rImproving.breaches.length, 1);
+assert.strictEqual(rImproving.breaches[0].symbol, "MSFT");
+assert.strictEqual(rImproving.breaches[0].classification, "PRE_EXISTING_IMPROVING");
+assert.ok(rImproving.breaches[0].reason.includes("not caused by this reducing trade"));
+
+// 5. Exact equality (20.00% == 20% cap) after trimming from 40.00% -> CURED & PASS
+const eqCsv = "symbol,quantity,average_price,last_price\\nAAPL,40,95,100\\n";
+const rEq = pf.evaluatePreflight({{
+  currency: "USD",
+  csvText: eqCsv,
+  availableCash: "6000",
+  limits: {{ maxPositionWeightPct: "20" }},
+  trade: {{ side: "SELL", symbol: "AAPL", quantity: "20", price: "100" }},
+}});
+assert.strictEqual(rEq.status, "WITHIN_LIMITS");
+assert.strictEqual(rEq.breaches.length, 0);
+assert.ok(rEq.checksPassed.find((c) => c.code === "MAX_POSITION_WEIGHT").detail.includes("cured"));
+
+// 6. Full exit of MSFT (1.5 -> 0) cures MSFT breach -> remaining AAPL (2.635%) <= 20% -> PASS
+const rFullExit = pf.evaluatePreflight({{
+  currency: "USD",
+  csvText: usdCsv,
+  availableCash: "357.75",
+  limits: {{ maxPositionWeightPct: "20" }},
+  trade: {{ side: "SELL", symbol: "MSFT", quantity: "1.5", price: "410.6" }},
+}});
+assert.strictEqual(rFullExit.status, "WITHIN_LIMITS");
+assert.strictEqual(rFullExit.breaches.length, 0);
+assert.ok(rFullExit.checksPassed.find((c) => c.code === "MAX_POSITION_WEIGHT").detail.includes("full exit"));
+
+// 7. Non-traded holding pushed over exact 20% cap by trade fees lowering equityAfter
+const feeCsv = "symbol,quantity,average_price,last_price\\nMSFT,1,190,200\\n";
+const rFeePush = pf.evaluatePreflight({{
+  currency: "USD",
+  csvText: feeCsv,
+  availableCash: "800",
+  feeBps: "100",
+  limits: {{ maxPositionWeightPct: "20" }},
+  trade: {{ side: "BUY", symbol: "AAPL", quantity: "1", price: "100" }},
+}});
+assert.strictEqual(rFeePush.status, "BREACH");
+const feeBreach = rFeePush.breaches.find((b) => b.symbol === "MSFT");
+assert.ok(feeBreach && feeBreach.classification === "NEW_BREACH");
+assert.ok(feeBreach.reason.includes("non-traded holding MSFT"));
+console.log("PREFLIGHT_REGRESSION_OK");
+"""
+    proc = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603
+    assert proc.returncode == 0, f"Node regression failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "PREFLIGHT_REGRESSION_OK" in proc.stdout

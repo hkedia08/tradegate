@@ -342,15 +342,34 @@ def build_mcp_config_payload() -> dict[str, Any]:
         {"id": "openai", "name": "OpenAI Agents", "file": "agent.py", "kind": "python_openai"},
         {"id": "langgraph", "name": "LangGraph", "file": "graph.py", "kind": "python_langgraph"},
     ]
+    local_paper_quickstart = (
+        "# Option A: Published PyPI (tradegate-firewall 0.2.0 — paper-only, zero credentials)\n"
+        "pip install tradegate-firewall\n"
+        "tradegate init --preset strict-sandbox\n"
+        "tradegate doctor --config policy.yaml\n"
+        "tradegate demo\n"
+        "\n"
+        "# Option B: From this source checkout / upcoming release (adds `doctor --verify`)\n"
+        "pip install .\n"
+        "tradegate init --preset strict-sandbox\n"
+        "tradegate doctor --config policy.yaml --verify"
+    )
     return {
         "local_mcp_json": json.dumps(local_mcp, indent=2),
         "alpaca_mcp_json": json.dumps(alpaca_mcp, indent=2),
+        "local_paper_quickstart": local_paper_quickstart,
+        "simulation_notice": (
+            "Hosted browser simulation only — does not guard your local or live agent. "
+            "Run the local paper-only commands below on your machine to verify your own policy."
+        ),
         "clients": clients,
         "brokers": brokers,
         "presets": list_presets(),
         "cli_commands": {
-            "install": 'pip install -e ".[all]"',
-            "init_preset": "tradegate init --preset alpaca-pdt-safe",
+            "install": "pip install tradegate-firewall",
+            "init_preset": "tradegate init --preset strict-sandbox",
+            "doctor_published": "tradegate doctor --config policy.yaml",
+            "verify_local": "tradegate doctor --config policy.yaml --verify",
             "run_proxy": "tradegate proxy --policy policy.yaml --broker-profile alpaca -- uvx alpaca-mcp-server",
             "run_ui": "tradegate ui",
             "run_demo": "tradegate demo",

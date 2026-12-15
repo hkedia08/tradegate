@@ -83,10 +83,12 @@ def _cmd_init(args: argparse.Namespace) -> int:
         except (FileExistsError, ValueError) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 1
-        print(f"Created TradeGate policy ({preset.name}): {written}")
-        print(f"Validate: tradegate doctor --config {written}")
+        print(f"Created TradeGate paper-only policy ({preset.name}): {written}")
+        print(f"Verify locally (paper-only, zero credentials): tradegate doctor --config {written} --verify")
+        print("Optional local Web UI:                         tradegate ui --no-browser")
         print(
-            f"Proxy:    tradegate proxy --policy {written} --broker-profile {preset.broker_profile} -- <upstream-mcp>"
+            f"Optional MCP proxy:                            tradegate proxy --policy {written} "
+            f"--broker-profile {preset.broker_profile} -- <upstream-mcp>"
         )
         return 0
 
@@ -96,8 +98,8 @@ def _cmd_init(args: argparse.Namespace) -> int:
     except FileExistsError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
-    print(f"Created starter TradeGate policy: {written}")
-    print(f"Next: run `tradegate doctor --config {written}` to verify your setup.")
+    print(f"Created starter TradeGate paper-only policy: {written}")
+    print(f"Next: run `tradegate doctor --config {written} --verify` to verify your local paper setup.")
     return 0
 
 
@@ -130,16 +132,30 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     report = run_doctor(
         config_path=Path(args.config) if args.config else None,
         state_dir=Path(args.state_dir) if args.state_dir else None,
+        verify_sample=bool(args.verify),
     )
     if args.json:
         print(json.dumps(report, indent=2))
         return 0 if report["ok"] else 1
-    print("TradeGate Diagnostics")
-    print("=" * 68)
+    print("TradeGate Local Diagnostics (Paper-Only - No Live Broker / No Real Orders)")
+    print("=" * 74)
     for item in report["checks"]:
         print(f"[{item['status']:4s}] {item['name']:12s} - {item['detail']}")
-    print("-" * 68)
-    print("Status: READY" if report["ok"] else "Status: ACTION REQUIRED")
+        if item.get("recovery"):
+            print(f"       Fix: {item['recovery']}")
+    sample = report.get("sample_verification")
+    if sample is not None:
+        print("-" * 74)
+        print("Local Paper Sample Verification (isolated LocalPaperBroker SQLite, zero credentials)")
+        for step in sample["steps"]:
+            print(f"  [{step['status']:4s}] {step['name']:22s} - {step['detail']}")
+            if step.get("recovery"):
+                print(f"         Fix: {step['recovery']}")
+    print("-" * 74)
+    if report["ok"]:
+        print("Status: PASS (Local paper-only setup verified; no live orders or credentials used)")
+    else:
+        print("Status: FAIL (Action required - follow the Fix steps above and re-run)")
     return 0 if report["ok"] else 1
 
 
@@ -228,10 +244,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_doctor = sub.add_parser(
         "doctor",
-        help="Run 6 diagnostic checks (Python, extras, config, audit, kill switch, env).",
+        help="Run local diagnostics and optional reproducible paper-only sample verification.",
     )
-    p_doctor.add_argument("--config", help="Path to tradegate.toml to validate.")
+    p_doctor.add_argument("--config", help="Path to policy.yaml or tradegate.toml to validate.")
     p_doctor.add_argument("--state-dir", help="State directory containing audit.jsonl and kill_switch.json.")
+    p_doctor.add_argument(
+        "--verify",
+        action="store_true",
+        help="Run a reproducible local paper-only sample (LocalPaperBroker SQLite, zero credentials).",
+    )
     p_doctor.add_argument("--json", action="store_true", help="Output diagnostics as JSON.")
     p_doctor.set_defaults(func=_cmd_doctor)
 
