@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import signal
 import threading
 import webbrowser
 from collections.abc import Callable
+from html import escape
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,7 +18,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from pydantic import ValidationError
+from pydantic import AnyHttpUrl, TypeAdapter, ValidationError
 
 from tradegate.risk.kill_switch import KillSwitchError
 
@@ -33,6 +35,12 @@ from .sandbox import (
 )
 
 MAX_BODY_BYTES = 64 * 1024
+_DEFAULT_PUBLIC_BASE_URL = "https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io"
+_PAGE_TITLE = "TradeGate — Free In-Browser Order Risk Preflight & AI Trading Firewall"
+_PAGE_DESCRIPTION = (
+    "Check a proposed stock trade against your holdings CSV, cash and risk limits in your browser. "
+    "No file uploads, broker login or order execution."
+)
 
 _CSP_BASE = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -56,54 +64,8 @@ def _build_frame_headers() -> tuple[str, str | None]:
     return f"{_CSP_BASE}; frame-ancestors 'self' {origins}", None
 
 
-_OG_IMAGE_SVG = (
-    b'<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">'
-    b"<defs>"
-    b'<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">'
-    b'<stop offset="0%" stop-color="#07080b"/>'
-    b'<stop offset="100%" stop-color="#111622"/>'
-    b"</linearGradient>"
-    b'<linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">'
-    b'<stop offset="0%" stop-color="#30d158"/>'
-    b'<stop offset="100%" stop-color="#64d2ff"/>'
-    b"</linearGradient>"
-    b"</defs>"
-    b'<rect width="1200" height="630" fill="url(#bg)"/>'
-    b'<rect x="52" y="52" width="1096" height="526" rx="28" fill="#12151d" '
-    b'stroke="#ffffff" stroke-opacity="0.12" stroke-width="1.5"/>'
-    b'<g transform="translate(104, 112)">'
-    b'<rect width="60" height="60" rx="16" fill="#1c212c" stroke="#ffffff" stroke-opacity="0.18"/>'
-    b'<path d="M30 13L15 19.5V31C15 40.5 21.1 48 30 50.8C38.9 48 45 40.5 45 31V19.5L30 13Z" '
-    b'fill="none" stroke="#f5f5f7" stroke-width="2.6" stroke-linejoin="round"/>'
-    b'<path d="M24 31.5L28.2 35.7L36.8 26.8" fill="none" stroke="#30d158" '
-    b'stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>'
-    b'<text x="80" y="30" fill="#f5f5f7" font-family="-apple-system,Segoe UI,sans-serif" '
-    b'font-size="28" font-weight="700" letter-spacing="2">TRADEGATE</text>'
-    b'<text x="80" y="54" fill="#8a8f9e" font-family="-apple-system,Segoe UI,sans-serif" '
-    b'font-size="16" font-weight="600" letter-spacing="2">'
-    b"THE CLOUDFLARE WAF FOR AI TRADING AGENTS</text>"
-    b"</g>"
-    b'<text x="104" y="270" fill="#f5f5f7" font-family="-apple-system,Segoe UI,sans-serif" '
-    b'font-size="56" font-weight="700">1-Line MCP Safety Proxy</text>'
-    b'<text x="104" y="335" fill="url(#accent)" font-family="-apple-system,Segoe UI,sans-serif" '
-    b'font-size="52" font-weight="700">&amp; Chaos Agent Arena</text>'
-    b'<text x="104" y="405" fill="#b4b7c2" font-family="-apple-system,Segoe UI,sans-serif" font-size="24">'
-    b"Alpaca  &#183;  Zerodha Kite  &#183;  IBKR  &#183;  Hyperliquid  &#183;  Coinbase</text>"
-    b'<g transform="translate(104, 456)" font-family="ui-monospace,Consolas,monospace" font-size="18">'
-    b'<rect width="236" height="48" rx="24" fill="#30d158" fill-opacity="0.14" '
-    b'stroke="#30d158" stroke-opacity="0.45"/>'
-    b'<text x="24" y="30" fill="#30d158" font-weight="700">&lt;1ms Risk Gates</text>'
-    b'<rect x="256" width="268" height="48" rx="24" fill="#0a84ff" fill-opacity="0.16" '
-    b'stroke="#0a84ff" stroke-opacity="0.45"/>'
-    b'<text x="280" y="30" fill="#64d2ff" font-weight="700">SHA-256 Audit Chain</text>'
-    b'<rect x="544" width="260" height="48" rx="24" fill="#ff9f0a" fill-opacity="0.15" '
-    b'stroke="#ff9f0a" stroke-opacity="0.45"/>'
-    b'<text x="568" y="30" fill="#ff9f0a" font-weight="700">HITL Soft-Cap Gate</text>'
-    b"</g>"
-    b"</svg>"
-)
-
 _STATIC_ASSETS: dict[str, tuple[str, str]] = {
+    "/og-image.svg": ("og-image.svg", "image/svg+xml; charset=utf-8"),
     "/assets/styles.css": ("styles.css", "text/css; charset=utf-8"),
     "/assets/preflight.js": ("preflight.js", "application/javascript; charset=utf-8"),
     "/assets/app.js": ("app.js", "application/javascript; charset=utf-8"),
@@ -121,6 +83,69 @@ _POST_SESSION_ROUTES: dict[str, tuple[str, Callable[[SandboxSession, dict[str, A
 
 def _load_static_bytes(filename: str) -> bytes:
     return resources.files("tradegate.ui").joinpath("static", filename).read_bytes()
+
+
+def _public_base_url() -> str:
+    raw = os.environ.get("PUBLIC_BASE_URL", "").strip()
+    if not raw:
+        return _DEFAULT_PUBLIC_BASE_URL
+    try:
+        url = TypeAdapter(AnyHttpUrl).validate_python(raw, strict=True)
+    except ValidationError:
+        url = None
+    if (
+        url is None
+        or not url.host
+        or '"' in url.host
+        or url.username is not None
+        or url.password is not None
+        or url.query is not None
+        or url.fragment is not None
+    ):
+        logging.getLogger(__name__).warning("Invalid PUBLIC_BASE_URL; using the default TradeGate URL")
+        return _DEFAULT_PUBLIC_BASE_URL
+    return str(url).rstrip("/")
+
+
+def _render_index(base_url: str) -> bytes:
+    verification = os.environ.get("GOOGLE_SITE_VERIFICATION", "").strip()
+    schema = {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "TradeGate",
+        "url": f"{base_url}/",
+        "description": _PAGE_DESCRIPTION,
+        "applicationCategory": "FinanceApplication",
+        "operatingSystem": "Web",
+        "offers": {"@type": "Offer", "price": 0, "priceCurrency": "USD"},
+        "author": {"@type": "Person", "name": "Harsh Kedia"},
+        "codeRepository": "https://github.com/hkedia08/tradegate",
+        "license": "https://opensource.org/licenses/MIT",
+    }
+    head, end, body = _load_static_bytes("index.html").decode("utf-8").partition("</head>")
+    head = head.format(
+        title=escape(_PAGE_TITLE),
+        description=escape(_PAGE_DESCRIPTION),
+        base_url=escape(base_url),
+        verification=f'<meta name="google-site-verification" content="{escape(verification)}">' if verification else "",
+        # Script data is raw text, not an HTML attribute. Never allow a literal closing tag.
+        json_ld=json.dumps(schema, separators=(",", ":")).replace("<", r"\u003c"),
+    )
+    return (head + end + body).encode("utf-8")
+
+
+def _crawler_assets(base_url: str) -> dict[str, tuple[str, bytes]]:
+    robots = f"User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /healthz\nSitemap: {base_url}/sitemap.xml\n"
+    sitemap = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        f"  <url><loc>{escape(base_url)}/</loc><changefreq>weekly</changefreq><priority>1.0</priority></url>\n"
+        "</urlset>\n"
+    )
+    return {
+        "/robots.txt": ("text/plain; charset=utf-8", robots.encode("utf-8")),
+        "/sitemap.xml": ("application/xml; charset=utf-8", sitemap.encode("utf-8")),
+    }
 
 
 def _format_validation_error(exc: ValidationError) -> str:
@@ -145,10 +170,12 @@ class TradeGateUIServer(ThreadingHTTPServer):
         self.provider = provider
         self.metrics = MetricsCollector()
         self.csp_policy, self.x_frame_options = _build_frame_headers()
-        self.index_html = _load_static_bytes("index.html")
+        base_url = _public_base_url()
+        self.index_html = _render_index(base_url)
         self.static_assets: dict[str, tuple[str, bytes]] = {
             route: (ctype, _load_static_bytes(fname)) for route, (fname, ctype) in _STATIC_ASSETS.items()
         }
+        self.static_assets.update(_crawler_assets(base_url))
         super().__init__(server_address, TradeGateUIHandler)
 
     def close_resources(self) -> None:
@@ -269,8 +296,9 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
         if path == "/healthz":
             self._send_json(HTTPStatus.OK, self._health_payload(), send_body=False)
             return
-        if path == "/og-image.svg":
-            self._send_bytes(HTTPStatus.OK, "image/svg+xml; charset=utf-8", _OG_IMAGE_SVG, send_body=False)
+        if path in self.server.static_assets:
+            ctype, payload = self.server.static_assets[path]
+            self._send_bytes(HTTPStatus.OK, ctype, payload, send_body=False)
             return
         if path == "/api/metrics":
             snap = self.server.metrics.snapshot(health_info=self.server.provider.health_info())
@@ -285,10 +313,6 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/healthz":
             self._send_json(HTTPStatus.OK, self._health_payload())
-            return
-
-        if path == "/og-image.svg":
-            self._send_bytes(HTTPStatus.OK, "image/svg+xml; charset=utf-8", _OG_IMAGE_SVG)
             return
 
         if path == "/api/metrics":
