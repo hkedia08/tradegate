@@ -1334,30 +1334,54 @@
     const pfState = {
       side: "BUY",
       csvResult: null,
+      hasResult: false,
+      isStale: false,
     };
 
     const EMPTY_RESULT_HTML = $("pfResultBody").innerHTML;
+    const DEFAULT_SCOPE_TEXT = "In-Browser · Not Enforced at Broker";
 
     function fmtCur(val, currency) {
       return PF.formatCurrency(val, currency || "USD");
     }
 
     function fmtSignedCur(val, currency) {
-      const n = Number(val);
-      if (!Number.isFinite(n)) return "--";
-      return (n > 0 ? "+" : "") + PF.formatCurrency(n, currency || "USD");
+      const r = PF.roundDecimalHalfAway(val, 2);
+      if (!Number.isFinite(r)) return "--";
+      const safe = Object.is(r, -0) ? 0 : r;
+      return (safe > 0 ? "+" : "") + PF.formatCurrency(safe, currency || "USD");
     }
 
     function fmtPct(val) {
-      const n = Number(val);
-      if (!Number.isFinite(n)) return "--";
-      return n.toFixed(2) + "%";
+      return PF.formatPct(val, 2);
+    }
+
+    function fmtPctSigned(val) {
+      return PF.formatPctSigned(val, 2);
     }
 
     function fmtQty(val) {
       const n = Number(val);
       if (!Number.isFinite(n)) return "--";
-      return Number.isInteger(n) ? n.toLocaleString("en-US") : n.toFixed(4).replace(/\.?0+$/, "");
+      return Number.isInteger(n) ? n.toLocaleString("en-US") : n.toFixed(6).replace(/\.?0+$/, "");
+    }
+
+    function markResultStale() {
+      if (!pfState.hasResult || pfState.isStale) return;
+      pfState.isStale = true;
+      const body = $("pfResultBody");
+      const scopeEl = $("pfResultScope");
+      if (scopeEl) scopeEl.textContent = "Stale · Inputs Changed — Re-run Preflight";
+      if (body && !$("pfStaleBanner")) {
+        const banner = document.createElement("div");
+        banner.id = "pfStaleBanner";
+        banner.className = "pf-stale-banner";
+        banner.setAttribute("role", "status");
+        banner.innerHTML =
+          "<strong>Result is out of date:</strong> Inputs changed after the last calculation. Click <strong>Run Read-Only Preflight</strong> to recalculate.";
+        body.prepend(banner);
+        body.classList.add("pf-result-stale");
+      }
     }
 
     function updateLtpHint() {
@@ -1548,7 +1572,7 @@
                     <td>Total Invested / Gross Exposure</td>
                     <td class="num">${esc(fmtPct(m.grossBeforePct))}</td>
                     <td class="num">${esc(fmtPct(m.grossAfterPct))}</td>
-                    <td class="num">${esc((m.grossAfterPct - m.grossBeforePct >= 0 ? "+" : "") + (m.grossAfterPct - m.grossBeforePct).toFixed(2) + "%")}</td>
+                    <td class="num">${esc(fmtPctSigned(m.grossAfterPct - m.grossBeforePct))}</td>
                   </tr>
                   <tr>
                     <td>Proposed ${esc(m.side)} ${esc(fmtQty(m.tradeQty))} ${esc(m.symbol)} @ ${esc(fmtCur(m.tradePrice, cur))}</td>
@@ -1563,9 +1587,14 @@
         `);
 
         if (m.afterHoldings.length > 0) {
+          const shownCount = Math.min(12, m.afterHoldings.length);
+          const truncNote =
+            m.afterHoldings.length > 12
+              ? ` · showing top ${shownCount} by weight (all ${m.afterHoldings.length} checked against caps)`
+              : "";
           parts.push(`
             <div>
-              <div class="pf-section-title">Post-Trade Holdings Concentration (${m.afterHoldings.length} positions)</div>
+              <div class="pf-section-title">Post-Trade Holdings Concentration (${m.afterHoldings.length} positions${truncNote})</div>
               <div class="pf-table-wrap">
                 <table class="pf-table">
                   <thead>
@@ -1643,11 +1672,19 @@
         </div>
       `);
 
+      pfState.hasResult = true;
+      pfState.isStale = false;
+      container.classList.remove("pf-result-stale");
+      if ($("pfResultScope")) $("pfResultScope").textContent = DEFAULT_SCOPE_TEXT;
       container.innerHTML = parts.join("");
     }
 
     function setPfSide(nextSide) {
-      pfState.side = nextSide === "SELL" ? "SELL" : "BUY";
+      const normalized = nextSide === "SELL" ? "SELL" : "BUY";
+      if (pfState.side !== normalized) {
+        pfState.side = normalized;
+        markResultStale();
+      }
       $("pfBuyBtn").classList.toggle("active-buy", pfState.side === "BUY");
       $("pfSellBtn").classList.toggle("active-sell", pfState.side === "SELL");
     }
@@ -1661,20 +1698,53 @@
       try {
         const text = await file.text();
         $("pfCsvText").value = text;
+        ev.target.value = "";
         refreshCsvPreview();
+        markResultStale();
         showToast(`Loaded ${file.name} locally in browser`);
       } catch (err) {
         showToast(`Could not read CSV file: ${err.message}`);
       }
     });
 
-    $("pfCsvText").addEventListener("input", refreshCsvPreview);
-    $("pfCurrency").addEventListener("change", refreshCsvPreview);
-    $("pfSymbol").addEventListener("input", updateLtpHint);
+    $("pfCsvText").addEventListener("input", () => {
+      refreshCsvPreview();
+      markResultStale();
+    });
+    $("pfCurrency").addEventListener("change", () => {
+      refreshCsvPreview();
+      markResultStale();
+    });
+    $("pfSymbol").addEventListener("input", () => {
+      updateLtpHint();
+      markResultStale();
+    });
+
+    [
+      "pfTimestamp",
+      "pfCash",
+      "pfFeeBps",
+      "pfLimPosPct",
+      "pfLimOrdPct",
+      "pfLimOrdNotional",
+      "pfLimGrossPct",
+      "pfLimMinCash",
+      "pfQty",
+      "pfPrice",
+    ].forEach((id) => {
+      const el = $(id);
+      if (el) {
+        el.addEventListener("input", markResultStale);
+        el.addEventListener("change", markResultStale);
+      }
+    });
 
     $("pfUseLtpBtn").addEventListener("click", () => {
       const ltp = $("pfUseLtpBtn").dataset.ltp;
-      if (ltp) $("pfPrice").value = ltp;
+      if (ltp) {
+        $("pfPrice").value = ltp;
+        markResultStale();
+      }
     });
 
     $("pfForm").addEventListener("submit", (ev) => {
@@ -1706,7 +1776,11 @@
 
     $("pfClearBtn").addEventListener("click", () => {
       pfState.csvResult = null;
-      setPfSide("BUY");
+      pfState.hasResult = false;
+      pfState.isStale = false;
+      pfState.side = "BUY";
+      $("pfBuyBtn").classList.add("active-buy");
+      $("pfSellBtn").classList.remove("active-sell");
       $("pfCurrency").value = "";
       $("pfTimestamp").value = "";
       $("pfCsvFile").value = "";
@@ -1722,7 +1796,9 @@
       $("pfQty").value = "";
       $("pfPrice").value = "";
       refreshCsvPreview();
+      $("pfResultBody").classList.remove("pf-result-stale");
       $("pfResultBody").innerHTML = EMPTY_RESULT_HTML;
+      if ($("pfResultScope")) $("pfResultScope").textContent = DEFAULT_SCOPE_TEXT;
       showToast("Cleared all in-memory preflight data");
     });
   })();

@@ -829,6 +829,72 @@ assert.strictEqual(rFeePush.status, "BREACH");
 const feeBreach = rFeePush.breaches.find((b) => b.symbol === "MSFT");
 assert.ok(feeBreach && feeBreach.classification === "NEW_BREACH");
 assert.ok(feeBreach.reason.includes("non-traded holding MSFT"));
+
+// 8. Consistent decimal half-away-from-zero percentage rounding (no 16.00% vs +16.01% or 13.175% -> 13.17%)
+assert.strictEqual(pf.formatPct((3201 / 20000) * 100), "16.01%");
+assert.strictEqual(pf.formatPctSigned(rInrNew.metrics.grossAfterPct - rInrNew.metrics.grossBeforePct), "+16.01%");
+assert.strictEqual(pf.formatPct(rInrNew.metrics.orderPctEquity), "16.01%");
+assert.strictEqual(pf.formatPct(rUsd20.metrics.symWeightAfterPct), "13.18%");
+assert.strictEqual(pf.formatPct(rUsd20.metrics.symWeightBeforePct), "2.64%");
+assert.strictEqual(pf.formatPct(rUsd20.metrics.grossBeforePct), "64.23%");
+assert.strictEqual(pf.formatPct(rUsd20.metrics.grossAfterPct), "74.77%");
+
+// 9. Sub-0.01% real breach (20.004% vs 20.00% cap) is NOT rounded away and displays 4-decimal precision
+const tinyBreachCsv = "symbol,quantity,average_price,last_price\\nAAPL,2000.4,1,1\\n";
+const rTiny = pf.evaluatePreflight({{
+  currency: "USD",
+  csvText: tinyBreachCsv,
+  availableCash: "7999.6",
+  limits: {{ maxPositionWeightPct: "20" }},
+  trade: {{ side: "BUY", symbol: "MSFT", quantity: "1", price: "10" }},
+}});
+assert.strictEqual(rTiny.status, "BREACH");
+const tinyB = rTiny.breaches.find((b) => b.symbol === "AAPL");
+assert.ok(tinyB && tinyB.reason.includes("20.0040%") && tinyB.reason.includes("20.00%"));
+
+// 10. Invalid long-only SELL (> held qty) fails closed with NO fabricated short-sale metrics or green passes
+const rShortSell = pf.evaluatePreflight({{
+  currency: "USD",
+  csvText: usdCsv,
+  availableCash: "357.75",
+  limits: {{ maxPositionWeightPct: "20", maxGrossExposurePct: "80", minCashReserve: "200" }},
+  trade: {{ side: "SELL", symbol: "AAPL", quantity: "10", price: "210.8" }},
+}});
+assert.strictEqual(rShortSell.status, "BREACH");
+assert.strictEqual(rShortSell.metrics, null);
+assert.strictEqual(rShortSell.checksPassed.length, 0);
+assert.strictEqual(rShortSell.breaches.length, 1);
+assert.strictEqual(rShortSell.breaches[0].code, "EXCEEDS_HELD_QUANTITY");
+
+// 11. Gross exposure & min cash reserve distinguish PRE_EXISTING_IMPROVING on reducing SELL
+const rGrossImprove = pf.evaluatePreflight({{
+  currency: "USD",
+  csvText: "symbol,quantity,average_price,last_price\\nAAPL,85,100,100\\n",
+  availableCash: "1500",
+  limits: {{ maxGrossExposurePct: "70", minCashReserve: "5000" }},
+  trade: {{ side: "SELL", symbol: "AAPL", quantity: "10", price: "100" }},
+}});
+assert.strictEqual(rGrossImprove.status, "BREACH");
+const gB = rGrossImprove.breaches.find((b) => b.code === "MAX_GROSS_EXPOSURE");
+const cB = rGrossImprove.breaches.find((b) => b.code === "MIN_CASH_RESERVE");
+assert.strictEqual(gB.classification, "PRE_EXISTING_IMPROVING");
+assert.strictEqual(cB.classification, "PRE_EXISTING_IMPROVING");
+assert.ok(gB.reason.includes("not caused by this reducing trade"));
+assert.ok(cB.reason.includes("not caused by this reducing trade"));
+
+// 12. Non-positive post-trade equity does not emit false percentage cap passes
+const rNegEq = pf.evaluatePreflight({{
+  currency: "USD",
+  csvText: "symbol,quantity,average_price,last_price\\nAAPL,1,100,100\\n",
+  availableCash: "0",
+  feeBps: "1000",
+  limits: {{ maxPositionWeightPct: "20", maxGrossExposurePct: "50" }},
+  trade: {{ side: "BUY", symbol: "MSFT", quantity: "20", price: "100" }},
+}});
+assert.strictEqual(rNegEq.status, "BREACH");
+assert.ok(rNegEq.breaches.some((b) => b.code === "NON_POSITIVE_POST_TRADE_EQUITY"));
+assert.ok(!rNegEq.checksPassed.some((c) => c.code === "MAX_POSITION_WEIGHT" || c.code === "MAX_GROSS_EXPOSURE"));
+
 console.log("PREFLIGHT_REGRESSION_OK");
 """
     proc = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603

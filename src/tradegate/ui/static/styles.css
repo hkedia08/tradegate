@@ -2160,6 +2160,21 @@ dialog::backdrop {
   gap: 5px;
 }
 
+.pf-stale-banner {
+  border-radius: 10px;
+  padding: 9px 12px;
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-ring);
+  color: var(--text-primary);
+  font-size: 12.2px;
+  line-height: 1.45;
+}
+
+.pf-result-stale > *:not(#pfStaleBanner) {
+  opacity: 0.58;
+  transition: opacity 150ms var(--ease);
+}
+
 @media (max-width: 960px) {
   .pf-grid { grid-template-columns: 1fr; }
 }

@@ -38,6 +38,58 @@
   const NON_EQUITY_RE =
     /(\d{2}[A-Z]{3}\d*(CE|PE|FUT)$|\b(FUT|PERP|SWAP)\b|-(USD|USDT|USDC|PERP)$|\d{6}[CP]\d{5,})/i;
 
+  function roundDecimalHalfAway(value, decimals = 2) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return NaN;
+    if (n === 0) return 0;
+    const sign = n < 0 ? -1 : 1;
+    const abs = Math.abs(n);
+    const factor = 10 ** decimals;
+    // Use 15-significant-digit decimal normalization to eliminate binary-float
+    // representations like 16.004999999999999 for 3201/20000*100 = 16.005.
+    const normalized = Number(abs.toPrecision(15));
+    const [mantissa, expPart] = normalized.toExponential(14).split("e");
+    const shifted = Number(`${mantissa}e${Number(expPart) + decimals}`);
+    const rounded = Math.floor(shifted + 0.5 + 1e-12);
+    return sign * (rounded / factor);
+  }
+
+  function formatPct(value, decimals = 2) {
+    const r = roundDecimalHalfAway(value, decimals);
+    if (!Number.isFinite(r)) return "--";
+    const safe = Object.is(r, -0) ? 0 : r;
+    return safe.toFixed(decimals) + "%";
+  }
+
+  function formatPctSigned(value, decimals = 2) {
+    const r = roundDecimalHalfAway(value, decimals);
+    if (!Number.isFinite(r)) return "--";
+    const safe = Object.is(r, -0) ? 0 : r;
+    return (safe >= 0 ? "+" : "") + safe.toFixed(decimals) + "%";
+  }
+
+  function formatBreachPct(actual, cap) {
+    const capStr = formatPct(cap, 2);
+    const twoDec = formatPct(actual, 2);
+    if (twoDec !== capStr) return twoDec;
+    const fourDec = formatPct(actual, 4);
+    if (fourDec !== formatPct(cap, 4)) return fourDec;
+    return formatPct(actual, 6);
+  }
+
+  function formatFixed(value, decimals = 2) {
+    const r = roundDecimalHalfAway(value, decimals);
+    if (!Number.isFinite(r)) return "--";
+    const safe = Object.is(r, -0) ? 0 : r;
+    return safe.toFixed(decimals);
+  }
+
+  function formatBreachAmount(actual, cap) {
+    const twoDec = formatFixed(actual, 2);
+    if (twoDec !== formatFixed(cap, 2)) return twoDec;
+    return formatFixed(actual, 4);
+  }
+
   function normHeader(raw) {
     return String(raw ?? "")
       .replace(/^\uFEFF/, "")
@@ -562,11 +614,41 @@
     const orderPctEquity = (orderNotional / equityBefore) * 100;
 
     if (existing && Math.abs(tradePrice - existing.last_price) / existing.last_price > 0.0001) {
-      const diffPct = (((tradePrice - existing.last_price) / existing.last_price) * 100).toFixed(2);
-      const sign = Number(diffPct) > 0 ? "+" : "";
+      const diffPct = ((tradePrice - existing.last_price) / existing.last_price) * 100;
       warnings.push(
-        `Proposed price (${tradePrice}) differs from CSV LTP (${existing.last_price}) by ${sign}${diffPct}%. Existing shares remain valued at CSV LTP (no phantom re-marking).`
+        `Proposed price (${tradePrice}) differs from CSV LTP (${existing.last_price}) by ${formatPctSigned(diffPct)}. Existing shares remain valued at CSV LTP (no phantom re-marking).`
       );
+    }
+
+    const EPS = 1e-9;
+
+    // Long-only SELL bound: fail closed before fabricating short-sale proceeds or post-trade passes.
+    if (side === "SELL" && tradeQty > symQtyBefore + 1e-12) {
+      breaches.push({
+        code: "EXCEEDS_HELD_QUANTITY",
+        symbol,
+        classification: "NEW_BREACH",
+        label: "Long-Only Sell Bound",
+        reason: `Proposed SELL of ${tradeQty} ${symbol} exceeds held quantity (${symQtyBefore}). Short selling is outside supported long-only cash equities; post-trade exposure and cash impact are omitted.`,
+      });
+      return {
+        status: "BREACH",
+        verdictLabel: "LIMIT BREACH DETECTED (INFORMATIONAL)",
+        currency,
+        freshness,
+        blockers: [],
+        warnings,
+        breaches,
+        checksPassed: [],
+        uncheckedLimits,
+        customLimitCount: 0,
+        feeAssumption:
+          feeBps > 0
+            ? `Estimated fees/slippage set at ${feeBps} bps (post-trade cash impact omitted because SELL exceeds held quantity).`
+            : "0 bps fees/slippage assumed (post-trade cash impact omitted because SELL exceeds held quantity).",
+        metrics: null,
+        csvResult,
+      };
     }
 
     let cashAfter;
@@ -584,47 +666,51 @@
       holdingsValAfter = holdingsValBefore + orderNotional;
       equityAfter = cashAfter + holdingsValAfter;
     } else {
-      // SELL (long-only cash equity)
+      // SELL (long-only cash equity; tradeQty <= symQtyBefore verified above)
       cashDelta = orderNotional - estimatedFee;
       cashAfter = cashBefore + cashDelta;
-      symQtyAfter = symQtyBefore - tradeQty;
+      symQtyAfter = Math.max(0, symQtyBefore - tradeQty);
+      if (symQtyAfter <= 1e-12) symQtyAfter = 0;
       const soldBookVal = existing ? tradeQty * existing.last_price : 0;
-      symValAfter = Math.max(0, symValBefore - soldBookVal);
+      symValAfter = symQtyAfter === 0 ? 0 : Math.max(0, symValBefore - soldBookVal);
       holdingsValAfter = Math.max(0, holdingsValBefore - soldBookVal);
       equityAfter = cashAfter + holdingsValAfter;
 
-      if (tradeQty > symQtyBefore) {
-        breaches.push({
-          code: "EXCEEDS_HELD_QUANTITY",
-          label: "Long-Only Sell Bound",
-          reason: `Proposed SELL of ${tradeQty} ${symbol} exceeds held quantity (${symQtyBefore}). Short selling is outside supported long-only cash equities.`,
-        });
-      } else {
-        checksPassed.push({
-          code: "LONG_ONLY_SELL_OK",
-          label: "Long-Only Sell Bound",
-          detail: `Selling ${tradeQty} of ${symQtyBefore} held ${symbol} (${symQtyAfter} remaining).`,
-        });
-      }
+      checksPassed.push({
+        code: "LONG_ONLY_SELL_OK",
+        label: "Long-Only Sell Bound",
+        detail: `Selling ${tradeQty} of ${symQtyBefore} held ${symbol} (${symQtyAfter} remaining).`,
+      });
     }
 
-    const symWeightAfterPct = equityAfter > 0 ? (symValAfter / equityAfter) * 100 : 0;
-    const grossAfterPct = equityAfter > 0 ? (holdingsValAfter / equityAfter) * 100 : 0;
+    const equityAfterValid = equityAfter > EPS;
+    const symWeightAfterPct = equityAfterValid ? (symValAfter / equityAfter) * 100 : NaN;
+    const grossAfterPct = equityAfterValid ? (holdingsValAfter / equityAfter) * 100 : NaN;
+
+    if (!equityAfterValid) {
+      breaches.push({
+        code: "NON_POSITIVE_POST_TRADE_EQUITY",
+        classification: "NEW_BREACH",
+        label: "Post-Trade Equity",
+        reason: `Estimated post-trade equity (${formatFixed(equityAfter)}) is <= 0 — percentage exposure limits cannot pass.`,
+      });
+    }
 
     // Cash sufficiency for BUY
     if (side === "BUY") {
-      if (cashAfter < -1e-9) {
+      if (cashAfter < -EPS) {
         const shortfall = Math.abs(cashAfter);
         breaches.push({
           code: "INSUFFICIENT_CASH",
+          classification: "NEW_BREACH",
           label: "Available Cash (Long-Only)",
-          reason: `Order + est. fees (${(orderNotional + estimatedFee).toFixed(2)}) exceeds available cash (${cashBefore.toFixed(2)}) by ${shortfall.toFixed(2)}. Margin/leverage is not supported in cash-equity preflight.`,
+          reason: `Order + est. fees (${formatFixed(orderNotional + estimatedFee)}) exceeds available cash (${formatFixed(cashBefore)}) by ${formatFixed(shortfall)}. Margin/leverage is not supported in cash-equity preflight.`,
         });
       } else {
         checksPassed.push({
           code: "CASH_SUFFICIENT",
           label: "Available Cash (Long-Only)",
-          detail: `Remaining cash after trade: ${cashAfter.toFixed(2)}.`,
+          detail: `Remaining cash after trade: ${formatFixed(cashAfter)}.`,
         });
       }
     }
@@ -640,7 +726,7 @@
           valBefore: h.market_value,
           valAfter: h.market_value,
           weightBeforePct: (h.market_value / equityBefore) * 100,
-          weightAfterPct: equityAfter > 0 ? (h.market_value / equityAfter) * 100 : 0,
+          weightAfterPct: equityAfterValid ? (h.market_value / equityAfter) * 100 : NaN,
         };
       }
       return {
@@ -666,93 +752,99 @@
       });
     }
 
-    afterHoldings.sort((a, b) => b.weightAfterPct - a.weightAfterPct);
+    afterHoldings.sort((a, b) => (b.weightAfterPct || 0) - (a.weightAfterPct || 0));
 
     // Evaluate user-supplied limits
     let customLimitCount = 0;
 
     if (limPosPct.provided) {
       customLimitCount++;
-      const cap = limPosPct.value;
-      const EPS = 1e-9;
-      const remainingHoldings = afterHoldings.filter((h) => h.qtyAfter > 1e-12);
-      const posBreaches = [];
-      const curedHoldings = [];
-
-      for (const h of afterHoldings) {
-        const wasOver = h.weightBeforePct > cap + EPS;
-        const isRemaining = h.qtyAfter > 1e-12;
-        const isOverAfter = isRemaining && h.weightAfterPct > cap + EPS;
-
-        if (isOverAfter) {
-          const deltaPct = h.weightAfterPct - h.weightBeforePct;
-          const isTraded = h.symbol === symbol;
-          let classification;
-          let label;
-          let reason;
-
-          if (!wasOver) {
-            classification = "NEW_BREACH";
-            label = "Max Single-Position Weight (New)";
-            reason = isTraded
-              ? `New breach caused by proposed trade: ${h.symbol} rises from ${h.weightBeforePct.toFixed(2)}% to ${h.weightAfterPct.toFixed(2)}% vs your ${cap.toFixed(2)}% cap.`
-              : `New breach on non-traded holding ${h.symbol}: rises from ${h.weightBeforePct.toFixed(2)}% to ${h.weightAfterPct.toFixed(2)}% vs your ${cap.toFixed(2)}% cap due to lower post-trade equity.`;
-          } else if (deltaPct > EPS) {
-            classification = "WORSENED_BREACH";
-            label = "Max Single-Position Weight (Worsened)";
-            reason = isTraded
-              ? `Pre-existing breach worsened by proposed trade: ${h.symbol} increases from ${h.weightBeforePct.toFixed(2)}% to ${h.weightAfterPct.toFixed(2)}% vs your ${cap.toFixed(2)}% cap.`
-              : `Pre-existing breach on non-traded holding ${h.symbol} worsened from ${h.weightBeforePct.toFixed(2)}% to ${h.weightAfterPct.toFixed(2)}% vs your ${cap.toFixed(2)}% cap due to lower post-trade equity.`;
-          } else if (deltaPct < -EPS) {
-            classification = "PRE_EXISTING_IMPROVING";
-            label = "Max Single-Position Weight (Pre-Existing · Improving)";
-            reason = isTraded
-              ? `Pre-existing breach — improving but still over cap: proposed SELL reduces ${h.symbol} from ${h.weightBeforePct.toFixed(2)}% to ${h.weightAfterPct.toFixed(2)}%, still above your ${cap.toFixed(2)}% cap (not caused by this reducing trade).`
-              : `Pre-existing breach on non-traded holding ${h.symbol} — improving from ${h.weightBeforePct.toFixed(2)}% to ${h.weightAfterPct.toFixed(2)}% but still above your ${cap.toFixed(2)}% cap (not caused by this trade).`;
-          } else {
-            classification = "PRE_EXISTING_UNCHANGED";
-            label = "Max Single-Position Weight (Pre-Existing)";
-            reason = `Pre-existing breach on ${h.symbol}: remains at ${h.weightAfterPct.toFixed(2)}% (unchanged from ${h.weightBeforePct.toFixed(2)}%) vs your ${cap.toFixed(2)}% cap — not caused by this trade.`;
-          }
-
-          posBreaches.push({
-            code: "MAX_POSITION_WEIGHT",
-            symbol: h.symbol,
-            classification,
-            label,
-            reason,
-          });
-        } else if (wasOver) {
-          const exitNote = !isRemaining
-            ? `${h.symbol} (full exit: ${h.weightBeforePct.toFixed(2)}% → 0.00%)`
-            : `${h.symbol} (${h.weightBeforePct.toFixed(2)}% → ${h.weightAfterPct.toFixed(2)}%)`;
-          curedHoldings.push({ symbol: h.symbol, fullExit: !isRemaining, summary: exitNote });
-        }
-      }
-
-      if (posBreaches.length > 0) {
-        breaches.push(...posBreaches);
-        if (curedHoldings.length > 0) {
-          checksPassed.push({
-            code: "MAX_POSITION_WEIGHT_CURED",
-            label: "Max Single-Position Weight (Cured)",
-            detail: `Cured pre-existing breach on ${curedHoldings.map((c) => c.summary).join(", ")}, but ${posBreaches.length} other holding${posBreaches.length === 1 ? "" : "s"} remain above ${cap.toFixed(2)}%.`,
-          });
-        }
+      if (!equityAfterValid) {
+        // Already breached NON_POSITIVE_POST_TRADE_EQUITY; do not emit a false pass.
       } else {
-        const topRem = remainingHoldings[0] || null;
-        const largestText = topRem
-          ? `largest remaining: ${topRem.symbol} ${topRem.weightAfterPct.toFixed(2)}%`
-          : "0 remaining holdings";
-        const curedText =
-          curedHoldings.length > 0
-            ? ` — cured pre-existing breach on ${curedHoldings.map((c) => c.summary).join(", ")}`
-            : "";
-        checksPassed.push({
-          code: "MAX_POSITION_WEIGHT",
-          label: "Max Single-Position Weight",
-          detail: `All ${remainingHoldings.length} remaining post-trade holding${remainingHoldings.length === 1 ? "" : "s"} <= ${cap.toFixed(2)}% cap (${largestText})${curedText}.`,
-        });
+        const cap = limPosPct.value;
+        const remainingHoldings = afterHoldings.filter((h) => h.qtyAfter > 1e-12);
+        const posBreaches = [];
+        const curedHoldings = [];
+
+        for (const h of afterHoldings) {
+          const wasOver = h.weightBeforePct > cap + EPS;
+          const isRemaining = h.qtyAfter > 1e-12;
+          const isOverAfter = isRemaining && h.weightAfterPct > cap + EPS;
+
+          if (isOverAfter) {
+            const deltaPct = h.weightAfterPct - h.weightBeforePct;
+            const isTraded = h.symbol === symbol;
+            const beforeStr = formatPct(h.weightBeforePct);
+            const afterStr = formatBreachPct(h.weightAfterPct, cap);
+            const capStr = formatPct(cap);
+            let classification;
+            let label;
+            let reason;
+
+            if (!wasOver) {
+              classification = "NEW_BREACH";
+              label = "Max Single-Position Weight (New)";
+              reason = isTraded
+                ? `New breach caused by proposed trade: ${h.symbol} rises from ${beforeStr} to ${afterStr} vs your ${capStr} cap.`
+                : `New breach on non-traded holding ${h.symbol}: rises from ${beforeStr} to ${afterStr} vs your ${capStr} cap due to lower post-trade equity.`;
+            } else if (deltaPct > EPS) {
+              classification = "WORSENED_BREACH";
+              label = "Max Single-Position Weight (Worsened)";
+              reason = isTraded
+                ? `Pre-existing breach worsened by proposed trade: ${h.symbol} increases from ${beforeStr} to ${afterStr} vs your ${capStr} cap.`
+                : `Pre-existing breach on non-traded holding ${h.symbol} worsened from ${beforeStr} to ${afterStr} vs your ${capStr} cap due to lower post-trade equity.`;
+            } else if (deltaPct < -EPS) {
+              classification = "PRE_EXISTING_IMPROVING";
+              label = "Max Single-Position Weight (Pre-Existing · Improving)";
+              reason = isTraded
+                ? `Pre-existing breach — improving but still over cap: proposed SELL reduces ${h.symbol} from ${beforeStr} to ${afterStr}, still above your ${capStr} cap (not caused by this reducing trade).`
+                : `Pre-existing breach on non-traded holding ${h.symbol} — improving from ${beforeStr} to ${afterStr} but still above your ${capStr} cap (not caused by this trade).`;
+            } else {
+              classification = "PRE_EXISTING_UNCHANGED";
+              label = "Max Single-Position Weight (Pre-Existing)";
+              reason = `Pre-existing breach on ${h.symbol}: remains at ${afterStr} (unchanged from ${beforeStr}) vs your ${capStr} cap — not caused by this trade.`;
+            }
+
+            posBreaches.push({
+              code: "MAX_POSITION_WEIGHT",
+              symbol: h.symbol,
+              classification,
+              label,
+              reason,
+            });
+          } else if (wasOver) {
+            const exitNote = !isRemaining
+              ? `${h.symbol} (full exit: ${formatPct(h.weightBeforePct)} → 0.00%)`
+              : `${h.symbol} (${formatPct(h.weightBeforePct)} → ${formatPct(h.weightAfterPct)})`;
+            curedHoldings.push({ symbol: h.symbol, fullExit: !isRemaining, summary: exitNote });
+          }
+        }
+
+        if (posBreaches.length > 0) {
+          breaches.push(...posBreaches);
+          if (curedHoldings.length > 0) {
+            checksPassed.push({
+              code: "MAX_POSITION_WEIGHT_CURED",
+              label: "Max Single-Position Weight (Cured)",
+              detail: `Cured pre-existing breach on ${curedHoldings.map((c) => c.summary).join(", ")}, but ${posBreaches.length} other holding${posBreaches.length === 1 ? "" : "s"} remain above ${formatPct(cap)}.`,
+            });
+          }
+        } else {
+          const topRem = remainingHoldings[0] || null;
+          const largestText = topRem
+            ? `largest remaining: ${topRem.symbol} ${formatPct(topRem.weightAfterPct)}`
+            : "0 remaining holdings";
+          const curedText =
+            curedHoldings.length > 0
+              ? ` — cured pre-existing breach on ${curedHoldings.map((c) => c.summary).join(", ")}`
+              : "";
+          checksPassed.push({
+            code: "MAX_POSITION_WEIGHT",
+            label: "Max Single-Position Weight",
+            detail: `All ${remainingHoldings.length} remaining post-trade holding${remainingHoldings.length === 1 ? "" : "s"} <= ${formatPct(cap)} cap (${largestText})${curedText}.`,
+          });
+        }
       }
     } else {
       uncheckedLimits.push("Max single-position weight (%)");
@@ -760,17 +852,18 @@
 
     if (limOrdPct.provided) {
       customLimitCount++;
-      if (orderPctEquity > limOrdPct.value + 1e-9) {
+      if (orderPctEquity > limOrdPct.value + EPS) {
         breaches.push({
           code: "MAX_ORDER_PCT_EQUITY",
+          classification: "NEW_BREACH",
           label: "Max Single-Order % of Equity",
-          reason: `Order notional is ${orderPctEquity.toFixed(2)}% of pre-trade equity vs your ${limOrdPct.value.toFixed(2)}% limit.`,
+          reason: `Order notional is ${formatBreachPct(orderPctEquity, limOrdPct.value)} of pre-trade equity vs your ${formatPct(limOrdPct.value)} limit.`,
         });
       } else {
         checksPassed.push({
           code: "MAX_ORDER_PCT_EQUITY",
           label: "Max Single-Order % of Equity",
-          detail: `Order notional ${orderPctEquity.toFixed(2)}% <= ${limOrdPct.value.toFixed(2)}% limit.`,
+          detail: `Order notional ${formatPct(orderPctEquity)} <= ${formatPct(limOrdPct.value)} limit.`,
         });
       }
     } else {
@@ -779,17 +872,18 @@
 
     if (limOrdNotional.provided) {
       customLimitCount++;
-      if (orderNotional > limOrdNotional.value + 1e-9) {
+      if (orderNotional > limOrdNotional.value + EPS) {
         breaches.push({
           code: "MAX_ORDER_NOTIONAL",
+          classification: "NEW_BREACH",
           label: "Max Single-Order Notional",
-          reason: `Order notional (${orderNotional.toFixed(2)}) exceeds your ${limOrdNotional.value.toFixed(2)} cap.`,
+          reason: `Order notional (${formatBreachAmount(orderNotional, limOrdNotional.value)}) exceeds your ${formatFixed(limOrdNotional.value)} cap.`,
         });
       } else {
         checksPassed.push({
           code: "MAX_ORDER_NOTIONAL",
           label: "Max Single-Order Notional",
-          detail: `Order notional ${orderNotional.toFixed(2)} <= ${limOrdNotional.value.toFixed(2)} cap.`,
+          detail: `Order notional ${formatFixed(orderNotional)} <= ${formatFixed(limOrdNotional.value)} cap.`,
         });
       }
     } else {
@@ -798,18 +892,46 @@
 
     if (limGrossPct.provided) {
       customLimitCount++;
-      if (grossAfterPct > limGrossPct.value + 1e-9) {
-        breaches.push({
-          code: "MAX_GROSS_EXPOSURE",
-          label: "Max Total Equity Invested",
-          reason: `Post-trade invested exposure would be ${grossAfterPct.toFixed(2)}% vs your ${limGrossPct.value.toFixed(2)}% limit.`,
-        });
+      if (!equityAfterValid) {
+        // Already breached NON_POSITIVE_POST_TRADE_EQUITY; do not emit a false pass.
       } else {
-        checksPassed.push({
-          code: "MAX_GROSS_EXPOSURE",
-          label: "Max Total Equity Invested",
-          detail: `Post-trade invested exposure ${grossAfterPct.toFixed(2)}% <= ${limGrossPct.value.toFixed(2)}% limit.`,
-        });
+        const cap = limGrossPct.value;
+        const wasOver = grossBeforePct > cap + EPS;
+        const isOverAfter = grossAfterPct > cap + EPS;
+        if (isOverAfter) {
+          const deltaPct = grossAfterPct - grossBeforePct;
+          const beforeStr = formatPct(grossBeforePct);
+          const afterStr = formatBreachPct(grossAfterPct, cap);
+          const capStr = formatPct(cap);
+          let classification;
+          let label;
+          let reason;
+          if (!wasOver) {
+            classification = "NEW_BREACH";
+            label = "Max Total Equity Invested (New)";
+            reason = `New breach caused by proposed trade: invested exposure rises from ${beforeStr} to ${afterStr} vs your ${capStr} limit.`;
+          } else if (deltaPct > EPS) {
+            classification = "WORSENED_BREACH";
+            label = "Max Total Equity Invested (Worsened)";
+            reason = `Pre-existing breach worsened by proposed trade: invested exposure increases from ${beforeStr} to ${afterStr} vs your ${capStr} limit.`;
+          } else if (deltaPct < -EPS) {
+            classification = "PRE_EXISTING_IMPROVING";
+            label = "Max Total Equity Invested (Pre-Existing · Improving)";
+            reason = `Pre-existing breach — improving but still over cap: invested exposure falls from ${beforeStr} to ${afterStr}, still above your ${capStr} limit (not caused by this reducing trade).`;
+          } else {
+            classification = "PRE_EXISTING_UNCHANGED";
+            label = "Max Total Equity Invested (Pre-Existing)";
+            reason = `Pre-existing breach: invested exposure remains at ${afterStr} vs your ${capStr} limit — not caused by this trade.`;
+          }
+          breaches.push({ code: "MAX_GROSS_EXPOSURE", classification, label, reason });
+        } else {
+          const curedNote = wasOver ? ` — cured pre-existing breach (${formatPct(grossBeforePct)} → ${formatPct(grossAfterPct)})` : "";
+          checksPassed.push({
+            code: "MAX_GROSS_EXPOSURE",
+            label: "Max Total Equity Invested",
+            detail: `Post-trade invested exposure ${formatPct(grossAfterPct)} <= ${formatPct(cap)} limit${curedNote}.`,
+          });
+        }
       }
     } else {
       uncheckedLimits.push("Max total equity invested (%)");
@@ -817,17 +939,41 @@
 
     if (limMinCash.provided) {
       customLimitCount++;
-      if (cashAfter < limMinCash.value - 1e-9) {
-        breaches.push({
-          code: "MIN_CASH_RESERVE",
-          label: "Min Cash Reserve",
-          reason: `Post-trade cash (${cashAfter.toFixed(2)}) falls below your minimum reserve of ${limMinCash.value.toFixed(2)}.`,
-        });
+      const minCash = limMinCash.value;
+      const wasBelow = cashBefore < minCash - EPS;
+      const isBelowAfter = cashAfter < minCash - EPS;
+      if (isBelowAfter) {
+        const deltaCash = cashAfter - cashBefore;
+        const beforeStr = formatFixed(cashBefore);
+        const afterStr = formatBreachAmount(cashAfter, minCash);
+        const minStr = formatFixed(minCash);
+        let classification;
+        let label;
+        let reason;
+        if (!wasBelow) {
+          classification = "NEW_BREACH";
+          label = "Min Cash Reserve (New)";
+          reason = `New breach caused by proposed trade: cash drops from ${beforeStr} to ${afterStr}, below your ${minStr} reserve.`;
+        } else if (deltaCash < -EPS) {
+          classification = "WORSENED_BREACH";
+          label = "Min Cash Reserve (Worsened)";
+          reason = `Pre-existing breach worsened by proposed trade: cash falls further from ${beforeStr} to ${afterStr} vs your ${minStr} reserve.`;
+        } else if (deltaCash > EPS) {
+          classification = "PRE_EXISTING_IMPROVING";
+          label = "Min Cash Reserve (Pre-Existing · Improving)";
+          reason = `Pre-existing breach — improving but still below reserve: cash rises from ${beforeStr} to ${afterStr}, still below your ${minStr} reserve (not caused by this reducing trade).`;
+        } else {
+          classification = "PRE_EXISTING_UNCHANGED";
+          label = "Min Cash Reserve (Pre-Existing)";
+          reason = `Pre-existing breach: cash remains at ${afterStr}, below your ${minStr} reserve — not caused by this trade.`;
+        }
+        breaches.push({ code: "MIN_CASH_RESERVE", classification, label, reason });
       } else {
+        const curedNote = wasBelow ? ` — cured pre-existing shortfall (${formatFixed(cashBefore)} → ${formatFixed(cashAfter)})` : "";
         checksPassed.push({
           code: "MIN_CASH_RESERVE",
           label: "Min Cash Reserve",
-          detail: `Post-trade cash ${cashAfter.toFixed(2)} >= ${limMinCash.value.toFixed(2)} reserve.`,
+          detail: `Post-trade cash ${formatFixed(cashAfter)} >= ${formatFixed(minCash)} reserve${curedNote}.`,
         });
       }
     } else {
@@ -896,14 +1042,15 @@
   }
 
   function formatCurrency(value, currencyCode) {
-    const num = Number(value);
-    if (!Number.isFinite(num)) return "--";
+    const r = roundDecimalHalfAway(value, 2);
+    if (!Number.isFinite(r)) return "--";
+    const safe = Object.is(r, -0) ? 0 : r;
     const meta = CURRENCIES[currencyCode] || CURRENCIES.USD;
-    const absStr = Math.abs(num).toLocaleString(meta.locale, {
+    const absStr = Math.abs(safe).toLocaleString(meta.locale, {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     });
-    return (num < 0 ? "-" : "") + meta.symbol + absStr;
+    return (safe < 0 ? "-" : "") + meta.symbol + absStr;
   }
 
   const api = {
@@ -912,6 +1059,10 @@
     evaluatePreflight,
     evaluateFreshness,
     formatCurrency,
+    formatPct,
+    formatPctSigned,
+    formatFixed,
+    roundDecimalHalfAway,
   };
 
   if (typeof module !== "undefined" && module.exports) {
