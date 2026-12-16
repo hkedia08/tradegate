@@ -2,15 +2,17 @@
 
 <!-- mcp-name: io.github.hkedia08/tradegate -->
 
-[![Chaos Agent Arena](https://img.shields.io/badge/Chaos%20Agent%20Arena-Live%20Demo-30d158.svg)](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io)
+[![Live App — Order Preflight & MCP](https://img.shields.io/badge/Live%20App-Order%20Preflight%20%26%20MCP-0f766e.svg)](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io)
 [![PyPI](https://img.shields.io/badge/version-0.2.0-0a84ff.svg)](https://github.com/hkedia08/tradegate)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**The Cloudflare WAF for AI Trading Agents.**
+**Free In-Browser Order Risk Preflight & 1-Line MCP Safety Firewall for AI Trading Agents.**
 
 A universal, **1-line MCP safety proxy**, declarative `policy.yaml` risk engine, human-in-the-loop (HITL) soft-cap gate, latching kill switch, and fsynced **SHA-256 hash-chained audit log** that sits in front of *any* broker MCP server in `<1ms` — with **zero broker credential storage**.
 
-**[Try the Live Chaos Agent Arena (no login, 10 seconds) &rarr;](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io)** — click **Run All 6 Rogue Agent Attacks** to watch fat-finger hallucinations, 504 retry storms, after-hours buys, revenge drawdown trades, unlisted meme ticker injections, and soft-cap HITL escalations get intercepted in real time.
+**[Open Live Order Preflight (no login, 100% in-browser) &rarr;](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io)** — upload or paste your real broker holdings CSV (Zerodha Kite or Trading Desk format) to check cash impact, portfolio-wide concentration, and custom risk limits privately before placing an order (the interactive **Paper Sandbox Demo / Chaos Agent Arena** is available under the secondary tab).
+
+![TradeGate — Read-Only In-Browser Order Risk Preflight](docs/assets/tradegate-preflight.png)
 
 > **Scope and limitations:** TradeGate enforces execution safety and auditability; it contains no trading strategies, alpha models, or return claims. The included built-in broker adapters (`LocalPaperBroker` and `AlpacaPaperBroker`) are paper/sandbox only and refuse live endpoints fail-closed.
 
