@@ -108,12 +108,11 @@
   }
 
   function formatBreachPct(actual, cap) {
-    const capStr = formatPct(cap, 2);
-    const twoDec = formatPct(actual, 2);
-    if (twoDec !== capStr) return twoDec;
-    const fourDec = formatPct(actual, 4);
-    if (fourDec !== formatPct(cap, 4)) return fourDec;
-    return formatPct(actual, 6);
+    for (let decimals = 2; decimals <= 10; decimals += 2) {
+      const displayed = formatPct(actual, decimals);
+      if (displayed !== formatPct(cap, decimals)) return displayed;
+    }
+    return `${actual}%`;
   }
 
   function formatFixed(value, decimals = 2) {
@@ -124,15 +123,25 @@
   }
 
   function formatBreachAmount(actual, cap, currencyCode) {
-    const twoDec = formatFixed(actual, 2);
-    if (twoDec !== formatFixed(cap, 2)) {
-      return currencyCode ? formatCurrency(actual, currencyCode) : twoDec;
+    for (let decimals = 2; decimals <= 10; decimals += 2) {
+      const displayed = formatFixed(actual, decimals);
+      if (actual === cap || displayed !== formatFixed(cap, decimals)) {
+        return currencyCode ? formatCurrency(actual, currencyCode, decimals) : displayed;
+      }
     }
-    const meta = currencyCode && CURRENCIES[currencyCode] ? CURRENCIES[currencyCode] : null;
-    const prefix = meta ? meta.symbol : "";
-    const r4 = roundDecimalHalfAway(actual, 4);
-    const safe = Object.is(r4, -0) ? 0 : r4;
-    return (safe < 0 ? "-" : "") + prefix + Math.abs(safe).toFixed(4);
+    const prefix = CURRENCIES[currencyCode]?.symbol || "";
+    return (actual < 0 ? "-" : "") + prefix + Math.abs(actual);
+  }
+
+  function formatCashAmount(value, currencyCode, signed = false) {
+    if (!Number.isFinite(value)) return "--";
+    const normalized = Number(value.toPrecision(15));
+    let decimals = 2;
+    while (decimals < 10 && Math.abs(normalized - roundDecimalHalfAway(normalized, decimals)) > 1e-10) {
+      decimals += 2;
+    }
+    const rounded = roundDecimalHalfAway(normalized, decimals);
+    return (signed && rounded > 0 ? "+" : "") + formatCurrency(normalized, currencyCode, decimals);
   }
 
   function normHeader(raw) {
@@ -449,6 +458,160 @@
     return { provided: true, ok: true, value: n, error: null };
   }
 
+  function parseRiskGoal(text, currency, natural = false) {
+    const error = "Use one holding cap and one cash minimum, e.g. “cap each holding at 35%, keep " +
+      (currency === "USD" ? "$2,000" : "₹20,000") + " cash”. No other instructions are supported.";
+    if (typeof text !== "string" || text.length > 160) return { error };
+    if (currency !== "INR" && currency !== "USD") return { error: "Select the snapshot currency first." };
+    const clauses = text.trim().replace(/\s+/g, " ").replace(/\.$/, "").split(/,(?!\d)|;| and /i);
+    if (clauses.length !== 2) return { error };
+    const cap = natural
+      ? /^(?:cap each holding at|limit (?:each|every) (?:holding|position) to|no (?:position|holding) (?:above|over)) (\d{1,3}(?:\.\d{1,2})?) *(?:%|percent)$/i
+      : /^cap each holding at (\d{1,3}(?:\.\d{1,2})?) *%$/i;
+    const cash = natural
+      ? /^(?:keep|retain|reserve|maintain) (?:at least )?(₹|\$|INR|USD) *([\d,]+(?:\.\d{1,2})?) (?:in )?cash$/i
+      : /^keep (?:at least )?(₹|\$|INR|USD) *([\d,]+(?:\.\d{1,2})?) cash$/i;
+    const position = clauses.map((s) => cap.exec(s.trim())).find(Boolean);
+    const reserve = clauses.map((s) => cash.exec(s.trim())).find(Boolean);
+    if (!position || !reserve) return { error };
+    const unit = /^(₹|INR)$/i.test(reserve[1]) ? "INR" : "USD";
+    if (unit !== currency) return { error: `Use ${currency} for the cash reserve. No currency conversion is available.` };
+    const integer = reserve[2].split(".")[0];
+    const grouped = currency === "INR" ? /^\d{1,2}(?:,\d{2})*,\d{3}$/ : /^\d{1,3}(?:,\d{3})+$/;
+    if (!/^\d+$/.test(integer) && !grouped.test(integer)) return { error };
+    const maxPositionWeightPct = Number(position[1]);
+    const minCashReserve = Number(reserve[2].replace(/,/g, ""));
+    if (!(maxPositionWeightPct > 0 && maxPositionWeightPct <= 100)) {
+      return { error: "Use a holding cap from 0.01% to 100%." };
+    }
+    if (minCashReserve >= 1e13) return { error: "Use a cash reserve below 10 trillion." };
+    return { maxPositionWeightPct, minCashReserve };
+  }
+
+  const promptOptions = {
+    expectedInputs: [{ type: "text", languages: ["en"] }],
+    expectedOutputs: [{ type: "text", languages: ["en"] }],
+  };
+
+  async function onDeviceAvailability(model = globalThis.LanguageModel) {
+    if (typeof model?.availability !== "function" || typeof model.create !== "function") return "unavailable";
+    return model.availability(promptOptions);
+  }
+
+  async function setupOnDevice(signal, onProgress) {
+    let monitorTarget;
+    const cleanup = () => monitorTarget?.removeEventListener("downloadprogress", onProgress);
+    signal.throwIfAborted();
+    signal.addEventListener("abort", cleanup, { once: true });
+    try {
+      const session = await globalThis.LanguageModel.create({
+        ...promptOptions, signal,
+        monitor(target) {
+          if (signal.aborted) return;
+          monitorTarget = target;
+          target.addEventListener("downloadprogress", onProgress);
+        },
+      });
+      session.destroy();
+      signal.throwIfAborted();
+    } finally {
+      signal.removeEventListener("abort", cleanup);
+      cleanup();
+    }
+  }
+
+  async function draftOnDevice(text, currency, signal) {
+    const grounded = parseRiskGoal(text, currency, true);
+    if (grounded.error) return grounded;
+    const model = globalThis.LanguageModel;
+    const unavailable = { error: "On-device AI is not ready. No download started. Use Preview limits with the rules example." };
+    const availability = await onDeviceAvailability(model);
+    if (availability !== "available") return { ...unavailable, availability };
+    signal.throwIfAborted();
+    const session = await model.create({ ...promptOptions, signal });
+    let destroyed = false;
+    const destroy = () => {
+      if (destroyed) return;
+      destroyed = true;
+      session.destroy();
+    };
+    try {
+      signal.throwIfAborted();
+      signal.addEventListener("abort", destroy, { once: true });
+      const reply = await session.prompt(
+        "Extract the holding percentage cap, minimum cash and ISO currency from this goal. " +
+        "Return only a JSON array [percentage number, cash number, \"USD\" or \"INR\"]. " +
+        "Use percentage points, not fractions. Do not infer missing values. Goal: " + text,
+        { signal, responseConstraint: { type: "array", minItems: 3, maxItems: 3 } }
+      );
+      signal.throwIfAborted();
+      const invalid = { error: "AI draft could not be verified against both amounts and currency. Use local rules instead." };
+      if (typeof reply !== "string" || reply.length > 160) return invalid;
+      let values;
+      try {
+        values = JSON.parse(reply);
+      } catch (err) {
+        if (err instanceof SyntaxError) return invalid;
+        throw err;
+      }
+      if (!Array.isArray(values) || values.length !== 3 || values[0] !== grounded.maxPositionWeightPct ||
+          values[1] !== grounded.minCashReserve || values[2] !== currency) return invalid;
+      return { maxPositionWeightPct: values[0], minCashReserve: values[1] };
+    } finally {
+      signal.removeEventListener("abort", destroy);
+      destroy();
+    }
+  }
+
+  const profiles = {
+    research: { name: "Research", sides: [], USD: 0, INR: 0, review: 0 },
+    allocation: { name: "Allocation", sides: ["BUY", "SELL"], USD: 1000, INR: 100000, review: 0.25 },
+    trim: { name: "Trim", sides: ["SELL"], USD: 500, INR: 50000, review: 0 },
+  };
+
+  function agentPolicy(id, currency, usedCents) {
+    const profile = profiles[id];
+    const budget = profile[currency];
+    const threshold = budget * profile.review;
+    const permission = profile.sides.length ? `${profile.sides.join("/")} proposals only` : "Research only; no proposals";
+    const condition = !profile.sides.length ? "No exceptions."
+      : threshold ? `Human review from ${formatCurrency(threshold, currency)} per proposal.` : "Every proposal needs human review.";
+    const summary = `${profile.name} · ${permission}. ${condition} Session notional: ` +
+      `${formatCurrency(usedCents / 100, currency)} used of ${formatCurrency(budget, currency)}.`;
+    return { name: profile.name, sides: [...profile.sides], budget, threshold, summary };
+  }
+
+  function exactDebitCents(quantity, price) {
+    let numerator = 100n;
+    let denominator = 1n;
+    for (const raw of [quantity, price]) {
+      if (typeof raw !== "string" || raw.length > 32 || !/^\+?(?:\d+(?:\.\d+)?|\.\d+)$/.test(raw)) return null;
+      const [whole, fraction = ""] = raw.replace(/^\+/, "").split(".");
+      numerator *= BigInt(whole + fraction);
+      denominator *= 10n ** BigInt(fraction.length);
+    }
+    const charge = (numerator + denominator - 1n) / denominator;
+    return charge > 0n && charge <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(charge) : null;
+  }
+
+  function assessProposal(id, usedCents, result, trade) {
+    const { currency, metrics } = result;
+    const policy = agentPolicy(id, currency, usedCents);
+    const reasons = [];
+    const charge = exactDebitCents(trade.quantity, trade.price);
+    const remaining = policy.budget * 100 - usedCents;
+    if (!policy.sides.includes(metrics.side)) reasons.push("Profile does not permit this proposal side.");
+    if (charge === null) reasons.push("Notional is outside the simulator's supported range. Use plain decimal quantity and price, at most 32 characters each.");
+    else if (charge > remaining) reasons.push("Proposal exceeds remaining session budget.");
+    if (result.status === "BREACH") reasons.push("Preflight breaches cannot be overridden.");
+    const review = charge >= policy.threshold * 100;
+    const status = reasons.length ? "BLOCKED" : review ? "HUMAN REVIEW" : "IN BUDGET";
+    const proposal = charge === null ? "not budgeted" : formatCurrency(charge / 100, currency);
+    const explanation = `${policy.summary} This proposal: ${proposal}; ` +
+      `${formatCurrency(remaining / 100, currency)} available before recording. ${reasons.join(" ")}`;
+    return { name: policy.name, status, explanation, reasons, debit: reasons.length ? 0 : charge };
+  }
+
   function evaluateFreshness(snapshotTimestamp, nowMs) {
     const raw = String(snapshotTimestamp ?? "").trim();
     if (!raw) {
@@ -695,7 +858,7 @@
         feeAssumption:
           feeBps > 0
             ? `Estimated fees/slippage set at ${feeBps} bps (post-trade cash impact omitted because SELL exceeds held quantity).`
-            : "0 bps fees/slippage assumed (post-trade cash impact omitted because SELL exceeds held quantity).",
+            : `${feeBpsParsed.provided ? "Fees/slippage set to 0 bps" : "No fee/slippage estimate entered"} (post-trade cash impact omitted because SELL exceeds held quantity).`,
         metrics: null,
         csvResult,
       };
@@ -750,17 +913,21 @@
     if (side === "BUY") {
       if (cashAfter < -EPS) {
         const shortfall = Math.abs(cashAfter);
+        const totalCost = orderNotional + estimatedFee;
+        const costText = formatCashAmount(totalCost, currency);
+        const cashText = formatCashAmount(cashBefore, currency);
+        const shortfallText = formatCashAmount(shortfall, currency);
         breaches.push({
           code: "INSUFFICIENT_CASH",
           classification: "NEW_BREACH",
           label: "Available Cash (Long-Only)",
-          reason: `Order + est. fees (${formatCurrency(orderNotional + estimatedFee, currency)}) exceeds available cash (${formatCurrency(cashBefore, currency)}) by ${formatCurrency(shortfall, currency)}. Margin/leverage is not supported in cash-equity preflight.`,
+          reason: `Order + est. fees (${costText}) exceeds available cash (${cashText}) by ${shortfallText}. Margin/leverage is not supported in cash-equity preflight.`,
         });
       } else {
         checksPassed.push({
           code: "CASH_SUFFICIENT",
           label: "Available Cash (Long-Only)",
-          detail: `Remaining cash after trade: ${formatCurrency(cashAfter, currency)}.`,
+          detail: `Remaining cash after trade: ${formatCashAmount(cashAfter, currency)}.`,
         });
       }
     }
@@ -992,11 +1159,11 @@
       const minCash = limMinCash.value;
       const wasBelow = cashBefore < minCash - EPS;
       const isBelowAfter = cashAfter < minCash - EPS;
+      const beforeStr = formatCashAmount(cashBefore, currency);
+      const afterStr = formatCashAmount(cashAfter, currency);
+      const minStr = formatCashAmount(minCash, currency);
       if (isBelowAfter) {
         const deltaCash = cashAfter - cashBefore;
-        const beforeStr = formatCurrency(cashBefore, currency);
-        const afterStr = formatBreachAmount(cashAfter, minCash, currency);
-        const minStr = formatCurrency(minCash, currency);
         let classification;
         let label;
         let reason;
@@ -1019,11 +1186,11 @@
         }
         breaches.push({ code: "MIN_CASH_RESERVE", classification, label, reason });
       } else {
-        const curedNote = wasBelow ? ` — cured pre-existing shortfall (${formatCurrency(cashBefore, currency)} → ${formatCurrency(cashAfter, currency)})` : "";
+        const curedNote = wasBelow ? ` — cured pre-existing shortfall (${beforeStr} → ${afterStr})` : "";
         checksPassed.push({
           code: "MIN_CASH_RESERVE",
           label: "Min Cash Reserve",
-          detail: `Post-trade cash ${formatCurrency(cashAfter, currency)} >= ${formatCurrency(minCash, currency)} reserve${curedNote}.`,
+          detail: `Post-trade cash ${afterStr} >= ${minStr} reserve${curedNote}.`,
         });
       }
     } else {
@@ -1045,8 +1212,8 @@
 
     const feeAssumption =
       feeBps > 0
-        ? `Estimated fees/slippage applied at ${feeBps} bps (${formatCurrency(estimatedFee, currency)}). Actual brokerage, STT/stamp duty, exchange/SEBI/SEC charges, and market impact may differ.`
-        : "0 bps fees/slippage assumed — brokerage, STT/stamp duty, exchange/SEBI/SEC fees, taxes, and bid-ask slippage are NOT deducted.";
+        ? `Estimated fees/slippage applied at ${feeBps} bps (${formatBreachAmount(estimatedFee, 0, currency)}). Actual brokerage, STT/stamp duty, exchange/SEBI/SEC charges, and market impact may differ.`
+        : `${feeBpsParsed.provided ? "Fees/slippage set to 0 bps" : "No fee/slippage estimate entered"} — brokerage, STT/stamp duty, exchange/SEBI/SEC fees, taxes, and bid-ask slippage are NOT deducted.`;
 
     return {
       status,
@@ -1091,14 +1258,14 @@
     };
   }
 
-  function formatCurrency(value, currencyCode) {
-    const r = roundDecimalHalfAway(value, 2);
+  function formatCurrency(value, currencyCode, decimals = 2) {
+    const r = roundDecimalHalfAway(value, decimals);
     if (!Number.isFinite(r)) return "--";
     const safe = Object.is(r, -0) ? 0 : r;
     const meta = CURRENCIES[currencyCode] || CURRENCIES.USD;
     const absStr = Math.abs(safe).toLocaleString(meta.locale, {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
     });
     return (safe < 0 ? "-" : "") + meta.symbol + absStr;
   }
@@ -1107,9 +1274,19 @@
     CURRENCIES,
     normalizeEquitySymbol,
     parseHoldingsCsv,
+    parseOptionalNumber,
+    parseRiskGoal,
+    draftOnDevice,
+    onDeviceAvailability,
+    setupOnDevice,
+    agentPolicy,
+    assessProposal,
     evaluatePreflight,
     evaluateFreshness,
     formatCurrency,
+    formatCashAmount,
+    formatBreachAmount,
+    formatBreachPct,
     formatPct,
     formatPctSigned,
     formatFixed,

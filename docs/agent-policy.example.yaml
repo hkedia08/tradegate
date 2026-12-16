@@ -1,0 +1,12 @@
+# Merge this block into a policy.yaml. Values are in the broker account currency.
+agents:
+  researcher:
+    allowed_sides: []
+    max_session_notional: "0"
+  allocator:
+    allowed_sides: [BUY, SELL]
+    max_session_notional: "1000"
+    max_order_notional: "300"
+    human_review_notional: "250"
+    allowed_symbols: ["US:AAPL", "US:MSFT"]
+    blocked_symbols: ["GME"]

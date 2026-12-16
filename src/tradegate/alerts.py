@@ -17,6 +17,8 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
 
+from tradegate.core.models import HumanReview
+
 log = logging.getLogger(__name__)
 
 _BLOCKED_HOSTS = frozenset({"localhost", "127.0.0.1", "0.0.0.0", "::1", "169.254.169.254"})  # noqa: S104
@@ -74,8 +76,9 @@ def format_hitl_payload(
     symbol: str,
     side: str,
     quantity: Any,
-    notional: str,
-    soft_limit: str,
+    notional: str | None = None,
+    soft_limit: str | None = None,
+    review: HumanReview | None = None,
     approval_token: str,
     audit_hash: str | None = None,
     broker_profile: str | None = None,
@@ -84,9 +87,28 @@ def format_hitl_payload(
     host = (urlparse(url).hostname or "").lower()
     short_hash = (audit_hash or "")[:16]
     profile_line = f" ({broker_profile})" if broker_profile else ""
+    agent_line = ""
+    if review is None:
+        if notional is None or soft_limit is None:
+            raise ValueError("HITL requires evaluated review metadata or both legacy notional and soft limit")
+        comparison = f"{notional} > soft cap {soft_limit}"
+        details = {"notional": notional, "soft_notional_limit": soft_limit}
+    else:
+        comparison = f"{review.currency} {review.notional} {review.comparator} {review.policy_field} {review.threshold}"
+        agent_line = f"\n- agent_id: `{review.agent_id}`" if review.agent_id is not None else ""
+        details = {
+            "notional": str(review.notional),
+            "currency": review.currency,
+            "threshold": str(review.threshold),
+            "policy_field": review.policy_field,
+            "comparator": review.comparator,
+            "agent_id": review.agent_id,
+        }
+        if review.policy_field == "soft_notional_limit":
+            details["soft_notional_limit"] = str(review.threshold)
     summary = (
         f"[TradeGate HITL] Approval required{profile_line}: {side} {quantity} {symbol} "
-        f"(notional {notional} > soft cap {soft_limit})\n"
+        f"(notional {comparison}){agent_line}\n"
         f"- client_order_id: {client_order_id}\n"
         f"- approval_token: {approval_token}\n"
         f"- audit_hash: {short_hash or 'pending'}"
@@ -104,7 +126,7 @@ def format_hitl_payload(
                     "type": "section",
                     "fields": [
                         {"type": "mrkdwn", "text": f"*Order:*\n`{side} {quantity} {symbol}`"},
-                        {"type": "mrkdwn", "text": f"*Notional / Soft Cap:*\n`{notional}` / `{soft_limit}`"},
+                        {"type": "mrkdwn", "text": f"*Review trigger:*\n`{comparison}`"},
                         {"type": "mrkdwn", "text": f"*Approval Token:*\n`{approval_token}`"},
                         {"type": "mrkdwn", "text": f"*Audit Hash:*\n`{short_hash or 'pending'}`"},
                     ],
@@ -114,8 +136,8 @@ def format_hitl_payload(
                     "elements": [
                         {
                             "type": "mrkdwn",
-                            "text": f"Order `{client_order_id}` paused by soft-cap policy{profile_line}. "
-                            f"Approve token `{approval_token}` to release.",
+                            "text": f"Order `{client_order_id}` requires human review{profile_line}. "
+                            f"Approve token `{approval_token}` to release.{agent_line}",
                         }
                     ],
                 },
@@ -128,11 +150,11 @@ def format_hitl_payload(
             "embeds": [
                 {
                     "title": f"TradeGate HITL Approval Required{profile_line}",
-                    "description": f"Order `{client_order_id}` exceeds soft notional limit `{soft_limit}`.",
+                    "description": f"Order `{client_order_id}` requires review: `{comparison}`.{agent_line}",
                     "color": 16750848,
                     "fields": [
                         {"name": "Order", "value": f"`{side} {quantity} {symbol}`", "inline": True},
-                        {"name": "Notional", "value": f"`{notional}`", "inline": True},
+                        {"name": "Review trigger", "value": f"`{comparison}`", "inline": True},
                         {"name": "Approval Token", "value": f"`{approval_token}`", "inline": False},
                         {"name": "Audit Hash", "value": f"`{short_hash or 'pending'}`", "inline": True},
                     ],
@@ -145,7 +167,7 @@ def format_hitl_payload(
         tg_text = (
             f"*TradeGate HITL Approval Required*{profile_line}\n"
             f"Order: `{side} {quantity} {symbol}`\n"
-            f"Notional: `{notional}` (soft cap `{soft_limit}`)\n"
+            f"Review trigger: `{comparison}`{agent_line}\n"
             f"Order ID: `{client_order_id}`\n"
             f"Token: `{approval_token}`\n"
             f"Audit: `{short_hash or 'pending'}`"
@@ -166,8 +188,7 @@ def format_hitl_payload(
             "symbol": symbol,
             "side": side,
             "quantity": quantity,
-            "notional": notional,
-            "soft_notional_limit": soft_limit,
+            **details,
             "broker_profile": broker_profile,
             "audit_hash": short_hash,
         },
@@ -270,8 +291,9 @@ class WebhookAlertNotifier:
         symbol: str,
         side: str,
         quantity: Any,
-        notional: str,
-        soft_limit: str,
+        notional: str | None = None,
+        soft_limit: str | None = None,
+        review: HumanReview | None = None,
         approval_token: str,
         audit_hash: str | None = None,
         broker_profile: str | None = None,
@@ -285,6 +307,7 @@ class WebhookAlertNotifier:
             quantity=quantity,
             notional=notional,
             soft_limit=soft_limit,
+            review=review,
             approval_token=approval_token,
             audit_hash=audit_hash,
             broker_profile=broker_profile,

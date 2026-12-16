@@ -2250,12 +2250,17 @@ dialog::backdrop {
   gap: 6px;
 }
 
+.pf-chevron,
 .pf-limits-badge::after {
-  content: "▾";
   font-size: 11px;
   transition: transform 160ms var(--ease);
 }
 
+.pf-limits-badge::after {
+  content: "▾";
+}
+
+.pf-details[open] .pf-chevron,
 .pf-details[open] .pf-limits-badge::after {
   transform: rotate(180deg);
 }

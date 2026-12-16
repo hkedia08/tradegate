@@ -10,6 +10,7 @@ from .audit import (
     verify_records,
 )
 from .config import (
+    AgentRoleConfig,
     ConfigError,
     DailyLossAction,
     DrawdownLevel,
@@ -36,6 +37,7 @@ from .state import AccountState, OrderRecord, RiskState, RiskStateError, RiskSta
 
 __all__ = [
     "AccountState",
+    "AgentRoleConfig",
     "AuditLogError",
     "AuditVerification",
     "CheckContext",

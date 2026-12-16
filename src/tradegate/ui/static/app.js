@@ -1317,7 +1317,7 @@
     if (chip) {
       chip.title = isSandbox
         ? "Hosted paper-only simulation — no real orders, no live broker connection"
-        : "100% in-browser read-only preflight — no uploads, no storage, no broker access";
+        : "Holdings and orders stay in the browser. Optional server AI sends only the goal and currency when you choose it. No broker access.";
     }
 
     if (isSandbox) {
@@ -1343,6 +1343,89 @@
       hasResult: false,
       isStale: false,
     };
+    const agent = $("pfAgent");
+    const usage = new Map();
+    let appliedProfile = "";
+    let pendingReview = null;
+    let recorded = false;
+    let activeDraft = null;
+    let activeSetup = null;
+
+    function profileKey() {
+      return agent.value && $("pfCurrency").value ? `${agent.value}:${$("pfCurrency").value}` : "";
+    }
+
+    function showPolicy() {
+      const key = profileKey();
+      $("pfPolicy").hidden = !agent.value;
+      $("pfPermissions").textContent = key
+        ? PF.agentPolicy(agent.value, $("pfCurrency").value, usage.get(key) || 0).summary
+        : "Select a snapshot currency to review permissions.";
+      const accepted = key && appliedProfile === key;
+      $("pfAcceptPolicy").textContent = accepted ? "Profile applied to this proposal" : "Apply profile to this proposal";
+      $("pfAcceptPolicy").disabled = !key || Boolean(accepted) || recorded;
+      agent.disabled = recorded;
+      $("pfAI").disabled = recorded || Boolean(activeDraft || activeSetup);
+      $("pfServerAI").disabled = $("pfAI").disabled;
+      $("pfNextProposal").hidden = !recorded;
+      $("pfRunBtn").disabled = recorded;
+      $("pfApply").disabled = recorded;
+    }
+
+    function clearProposal() {
+      $("pfSymbol").value = $("pfQty").value = $("pfPrice").value = "";
+      setPfSide("BUY");
+      updateLtpHint();
+      goal.value = "";
+      resetDraft();
+      appliedProfile = "";
+      showPolicy();
+      markResultStale();
+    }
+
+    let previousAgent = "";
+    agent.addEventListener("change", () => {
+      if (previousAgent) clearProposal();
+      else {
+        resetDraft();
+        showPolicy();
+        markResultStale();
+      }
+      previousAgent = agent.value;
+    });
+    $("pfAcceptPolicy").addEventListener("click", () => {
+      appliedProfile = profileKey();
+      showPolicy();
+      markResultStale();
+    });
+    $("pfNextProposal").addEventListener("click", () => {
+      recorded = false;
+      clearProposal();
+      agent.focus();
+    });
+
+    function recordReview() {
+      if (!pendingReview || pfState.isStale || recorded || appliedProfile !== profileKey()) return;
+      const { name, status, debit, reasons } = pendingReview;
+      pendingReview = null;
+      recorded = true;
+      const currency = $("pfCurrency").value;
+      usage.set(appliedProfile, (usage.get(appliedProfile) || 0) + debit);
+      const entry = document.createElement("li");
+      entry.textContent = `${name} · ${currency} · ${status} · ${debit ? "reviewed and counted" : "no debit: " + reasons.join(" ")}`;
+      const history = $("pfHistory");
+      history.prepend(entry);
+      if (history.children.length > 20) history.lastElementChild.remove();
+      $("pfTotals").textContent = Array.from(usage, ([key, cents]) => {
+        const [id, unit] = key.split(":");
+        return PF.agentPolicy(id, unit, cents).summary;
+      }).join(" ");
+      $("pfMonitor").hidden = false;
+      $("pfRecord").replaceWith("Recorded in this simulation. Start next proposal to check another.");
+      $("pfVerdictBox").querySelector(".pf-recovery-row")?.remove();
+      showPolicy();
+      $("pfNextProposal").focus();
+    }
 
     const EMPTY_RESULT_HTML = $("pfResultBody").innerHTML;
     const DEFAULT_SCOPE_TEXT = "In-Browser · Not Enforced at Broker";
@@ -1377,16 +1460,26 @@
       "pfLimGrossPct",
       "pfLimMinCash",
     ];
+    const OPTIONAL_NUMBER_IDS = [...LIMIT_IDS, "pfFeeBps"];
+
+    function optionalNumberError(field) {
+      const label = field.labels[0].textContent;
+      if (field.validity.badInput) return `${label}: enter a valid number or leave it blank.`;
+      return PF.parseOptionalNumber(field.value, label, {
+        allowZero: field.min === "0",
+        max: field.max ? Number(field.max) : Infinity,
+      }).error;
+    }
 
     function updateLimitsBadge() {
       const badge = $("pfLimitsSummaryBadge");
-      const active = LIMIT_IDS.filter((id) => String($(id)?.value || "").trim() !== "").length;
+      const active = LIMIT_IDS.filter((id) => $(id).value && !optionalNumberError($(id))).length;
       const unchecked = LIMIT_IDS.length - active;
       if (badge) {
         badge.textContent =
           active > 0
-            ? `${active} / ${LIMIT_IDS.length} active · ${unchecked} unchecked`
-            : `0 / ${LIMIT_IDS.length} limits active`;
+            ? `${active} / ${LIMIT_IDS.length} manual limits · ${unchecked} unchecked`
+            : `0 / ${LIMIT_IDS.length} manual limits`;
         badge.classList.toggle("has-active", active > 0);
       }
       const chkLim = $("pfChkLimits");
@@ -1396,8 +1489,8 @@
         if (span) {
           span.innerHTML =
             active > 0
-              ? `<strong>Optional Limits</strong> — ${active} of ${LIMIT_IDS.length} active (${unchecked} unchecked)`
-              : `<strong>Optional Limits</strong> — 0 of ${LIMIT_IDS.length} active (expand Step 3 to check caps)`;
+              ? `<strong>Manual Limits</strong> — ${active} of ${LIMIT_IDS.length} active (${unchecked} unchecked)`
+              : `<strong>Manual Limits</strong> — 0 of ${LIMIT_IDS.length} active (expand Step 3 to check caps)`;
         }
       }
     }
@@ -1477,7 +1570,12 @@
     }
 
     function markResultStale() {
+      cancelDraft();
+      pendingReview = null;
+      if ($("pfRecord")) $("pfRecord").disabled = true;
       updateReadinessChecklist();
+      const rerunLabel = recorded ? "Start next proposal" : $("pfGoal").value.trim() ? "Review goal" : "Re-run Now";
+      if ($("pfStaleRerunBtn")) $("pfStaleRerunBtn").textContent = rerunLabel;
       if (!pfState.hasResult || pfState.isStale) return;
       pfState.isStale = true;
       const body = $("pfResultBody");
@@ -1490,7 +1588,7 @@
         banner.setAttribute("role", "status");
         banner.innerHTML =
           '<span><strong>Result is out of date:</strong> Inputs changed after the last check.</span>' +
-          '<button type="button" class="btn-sm btn-white" id="pfStaleRerunBtn">Re-run Now</button>';
+          `<button type="button" class="btn-sm btn-white" id="pfStaleRerunBtn">${rerunLabel}</button>`;
         body.prepend(banner);
         body.classList.add("pf-result-stale");
       }
@@ -1579,9 +1677,23 @@
       updateLtpHint();
     }
 
-    function renderPreflightResult(res) {
+    function renderPreflightResult(res, draft, trade) {
       const container = $("pfResultBody");
       const cur = res.currency;
+      const m = res.metrics;
+      const breachingSymbols = new Set(res.breaches.filter((b) => b.code === "MAX_POSITION_WEIGHT").map((b) => b.symbol));
+      const displayWeightAfter = (symbol, weight) => draft && breachingSymbols.has(symbol)
+        ? PF.formatBreachPct(weight, draft.maxPositionWeightPct)
+        : fmtPct(weight);
+      const positionOver = draft && m && breachingSymbols.has(m.symbol);
+      const cashBelow = draft && res.breaches.some((b) => b.code === "MIN_CASH_RESERVE");
+      const weightAfter = m && displayWeightAfter(m.symbol, m.symWeightAfterPct);
+      const cashBefore = m && PF.formatCashAmount(m.cashBefore, cur);
+      const cashAfter = m && PF.formatCashAmount(m.cashAfter, cur);
+      const fee = m && PF.formatBreachAmount(m.estimatedFee, 0, cur);
+      const reviewLimits = draft
+        ? '<button type="button" class="btn-sm" data-pf-action="review-goal">Review Limits (Goal Draft)</button>'
+        : '<button type="button" class="btn-sm" data-pf-action="open-limits">Review Limits (Step 3)</button>';
 
       let vCls = "warn";
       let vNote = "";
@@ -1617,13 +1729,53 @@
           '<div class="pf-recovery-row"><button type="button" class="btn-sm btn-white" data-pf-action="open-limits">Add Optional Risk Limits (Step 3)</button></div>';
       } else if (res.status === "BREACH") {
         recoveryHtml =
-          '<div class="pf-recovery-row"><button type="button" class="btn-sm" data-pf-action="focus-qty">Adjust Quantity</button><button type="button" class="btn-sm" data-pf-action="open-limits">Review Limits (Step 3)</button></div>';
+          `<div class="pf-recovery-row"><button type="button" class="btn-sm" data-pf-action="focus-qty">Adjust Quantity</button>${reviewLimits}</div>`;
+      } else if (res.status === "WITHIN_LIMITS") {
+        recoveryHtml =
+          `<div class="pf-recovery-row"><button type="button" class="btn-sm" data-pf-action="focus-qty">Try another quantity</button>${draft ? reviewLimits : ""}</div>`;
       }
 
+      if (draft) {
+        const cap = fmtPct(draft.maxPositionWeightPct);
+        const reserve = fmtCur(draft.minCashReserve, cur);
+        vNote += ` Goal limits for this check only: max ${cap} per holding, minimum cash ${reserve}.`;
+        if (m) {
+          vNote += Number.isFinite(m.symWeightAfterPct)
+            ? ` ${m.symbol} changes from ${fmtPct(m.symWeightBeforePct)} to ${weightAfter} of total equity${positionOver ? ` (${weightAfter} > ${cap} cap)` : ""}.`
+            : " Post-trade concentration is unavailable because equity is not positive.";
+        }
+      }
+
+      if (m) {
+        vNote += ` Cash changes from ${cashBefore} to ${cashAfter}${cashBelow ? ` (${cashAfter} < ${fmtCur(draft.minCashReserve, cur)} reserve)` : ""}.`;
+        if (draft) {
+          vNote += m.estimatedFee > 0
+            ? ` The check deducts ${fee} in estimated fees/slippage.`
+            : " In this check, no fees/slippage were deducted.";
+        }
+      }
+
+      pendingReview = agent.value && m ? PF.assessProposal(agent.value, usage.get(appliedProfile) || 0, res, trade) : null;
+      let governance = "";
+      if (pendingReview) {
+        const { status, explanation } = pendingReview;
+        if (status === "BLOCKED") vCls = "breach";
+        else if (status === "HUMAN REVIEW") vCls = "warn";
+        const action = status === "BLOCKED" ? "Log blocked proposal (no debit)"
+          : status === "HUMAN REVIEW" ? "I reviewed this proposal · Count in simulation" : "Record and count in simulation";
+        governance = `<div class="pf-stack" id="pfAgentResult" data-decision="${esc(status)}">
+          <strong>Agent simulation: ${esc(status)}</strong>
+          <div class="pf-verdict-note">${esc(explanation)} Checking alone uses no budget.</div>
+          <button type="button" class="btn-sm" id="pfRecord">${esc(action)}</button>
+        </div>`;
+      } else if (agent.value) {
+        governance = '<strong>Agent simulation: not evaluated. No budget used.</strong>';
+      }
       const parts = [
         `<div class="pf-verdict-box ${vCls}" id="pfVerdictBox" data-status="${esc(res.status)}" tabindex="-1">
+          ${governance}
           <div class="pf-verdict-head">
-            <span class="pf-verdict-title">${esc(res.verdictLabel)}</span>
+            <span class="pf-verdict-title">${agent.value ? "Portfolio: " : ""}${esc(res.verdictLabel)}</span>
             <span class="pf-verdict-tag">INFORMATIONAL · NOT ENFORCED</span>
           </div>
           <div class="pf-verdict-note">${esc(vNote)}</div>
@@ -1657,8 +1809,7 @@
         `);
       }
 
-      if (res.metrics) {
-        const m = res.metrics;
+      if (m) {
         const deltaCls = m.cashDelta < 0 ? "color:var(--amber);" : "color:var(--green);";
         parts.push(`
           <div>
@@ -1666,7 +1817,7 @@
             <div class="pf-order-strip mono">
               <span><strong>${esc(m.side)} ${esc(fmtQty(m.tradeQty))} ${esc(m.symbol)}</strong> @ ${esc(fmtCur(m.tradePrice, cur))}</span>
               <span>Notional: <strong>${esc(fmtCur(m.orderNotional, cur))}</strong> (${esc(fmtPct(m.orderPctEquity))} of equity)</span>
-              <span>Est. fee: <strong>${esc(fmtCur(m.estimatedFee, cur))}</strong></span>
+              <span>${m.estimatedFee > 0 ? `Est. fee: <strong>${esc(fee)}</strong>` : "No fee deduction"}</span>
             </div>
             <div class="pf-table-wrap">
               <table class="pf-table pf-table-responsive" id="pfImpactTable">
@@ -1681,9 +1832,9 @@
                 <tbody>
                   <tr>
                     <td class="pf-row-head">Available Cash</td>
-                    <td class="num" data-label="Before">${esc(fmtCur(m.cashBefore, cur))}</td>
-                    <td class="num" data-label="After">${esc(fmtCur(m.cashAfter, cur))}</td>
-                    <td class="num" data-label="Change" style="${deltaCls}">${esc(fmtSignedCur(m.cashDelta, cur))}</td>
+                    <td class="num" data-label="Before">${esc(cashBefore)}</td>
+                    <td class="num" data-label="After">${esc(cashAfter)}</td>
+                    <td class="num" data-label="Change" style="${deltaCls}">${esc(PF.formatCashAmount(m.cashDelta, cur, true))}</td>
                   </tr>
                   <tr>
                     <td class="pf-row-head">Holdings Value</td>
@@ -1700,7 +1851,7 @@
                   <tr>
                     <td class="pf-row-head">${esc(m.symbol)} (${esc(fmtQty(m.symQtyBefore))} &rarr; ${esc(fmtQty(m.symQtyAfter))})</td>
                     <td class="num" data-label="Before">${esc(fmtCur(m.symValBefore, cur))} (${esc(fmtPct(m.symWeightBeforePct))})</td>
-                    <td class="num" data-label="After">${esc(fmtCur(m.symValAfter, cur))} (${esc(fmtPct(m.symWeightAfterPct))})</td>
+                    <td class="num" data-label="After">${esc(fmtCur(m.symValAfter, cur))} (${esc(weightAfter)})</td>
                     <td class="num" data-label="Change">${esc(fmtSignedCur(m.symValAfter - m.symValBefore, cur))}</td>
                   </tr>
                   <tr>
@@ -1716,11 +1867,6 @@
         `);
 
         if (m.afterHoldings.length > 0) {
-          const breachingSymbols = new Set(
-            (res.breaches || [])
-              .filter((b) => b.code === "MAX_POSITION_WEIGHT" && b.symbol)
-              .map((b) => b.symbol)
-          );
           const shownCount = Math.min(12, m.afterHoldings.length);
           const truncNote =
             m.afterHoldings.length > 12
@@ -1749,7 +1895,7 @@
                           <td class="num" data-label="Qty">${esc(fmtQty(h.qtyBefore))} &rarr; ${esc(fmtQty(h.qtyAfter))}</td>
                           <td class="num" data-label="Value After">${esc(fmtCur(h.valAfter, cur))}</td>
                           <td class="num" data-label="Weight Before">${esc(fmtPct(h.weightBeforePct))}</td>
-                          <td class="num" data-label="Weight After" style="font-weight:650;">${esc(fmtPct(h.weightAfterPct))}</td>
+                          <td class="num" data-label="Weight After" style="font-weight:650;">${esc(displayWeightAfter(h.symbol, h.weightAfterPct))}</td>
                         </tr>`
                       )
                       .join("")}
@@ -1833,8 +1979,10 @@
     }
 
     $("pfResultBody").addEventListener("click", (ev) => {
+      if (ev.target.closest("#pfRecord")) return recordReview();
       const rerunBtn = ev.target.closest("#pfStaleRerunBtn");
       if (rerunBtn) {
+        if (recorded) return $("pfNextProposal").click();
         $("pfForm").requestSubmit();
         return;
       }
@@ -1847,8 +1995,12 @@
         const det = $("pfLimitsDetails");
         if (det) det.open = true;
         $("pfLimPosPct").focus();
+      } else if (action === "review-goal") {
+        $("pfAssistant").open = true;
+        ($("pfDraft").hidden ? goal : draftCap).focus();
       } else if (action === "focus-qty") {
         $("pfQty").focus();
+        $("pfQty").select();
       }
     });
 
@@ -1883,6 +2035,9 @@
       markResultStale();
     });
     $("pfCurrency").addEventListener("change", () => {
+      appliedProfile = "";
+      showPolicy();
+      resetDraft();
       refreshCsvPreview();
       markResultStale();
     });
@@ -1894,12 +2049,7 @@
     [
       "pfTimestamp",
       "pfCash",
-      "pfFeeBps",
-      "pfLimPosPct",
-      "pfLimOrdPct",
-      "pfLimOrdNotional",
-      "pfLimGrossPct",
-      "pfLimMinCash",
+      ...OPTIONAL_NUMBER_IDS,
       "pfQty",
       "pfPrice",
     ].forEach((id) => {
@@ -1918,10 +2068,328 @@
       }
     });
 
+    const goal = $("pfGoal");
+    const draftCap = $("pfDraftCap");
+    const draftCash = $("pfDraftCash");
+    const optionalError = $("pfOptionalError");
+    let invalidOptionalField = null;
+    const setupStatus = $("pfSetupStatus");
+    const setupProgress = $("pfSetupProgress");
+    let aiAvailability;
+    let availabilityRevision = 0;
+    let showDeviceSetup = false;
+    let serverAvailabilityCheck;
+
+    function showAIAvailability(status, message) {
+      aiAvailability = status;
+      $("pfSetupNotice").hidden = status !== "downloadable";
+      $("pfSetupAI").hidden = status !== "downloadable";
+      $("pfCancelSetup").hidden = !activeSetup;
+      $("pfCheckAI").hidden = !["downloading", "check"].includes(status);
+      $("pfSetupActions").hidden = $("pfSetupAI").hidden && $("pfCancelSetup").hidden && $("pfCheckAI").hidden;
+      setupStatus.textContent = message ?? ({
+        available: "On-device AI is ready to draft.",
+        downloadable: "This browser needs to download a model before drafting.",
+        downloading: "The browser reports a model download already in progress. Check again later or use local rules.",
+        unavailable: "On-device AI is unavailable in this browser or on this device. Use local rules.",
+      }[status] || "");
+    }
+
+    async function checkAIAvailability() {
+      if (activeSetup) return;
+      const revision = ++availabilityRevision;
+      try {
+        const status = await PF.onDeviceAvailability();
+        if (revision === availabilityRevision) showAIAvailability(status);
+      } catch {
+        if (revision === availabilityRevision) {
+          showAIAvailability("check", "Could not check browser model availability. Try again or use local rules.");
+        }
+      }
+    }
+
+    function stopSetup(status, message) {
+      if (!activeSetup) return;
+      const controller = activeSetup;
+      activeSetup = null;
+      controller.abort();
+      setupProgress.hidden = true;
+      $("pfAI").disabled = recorded || Boolean(activeDraft);
+      $("pfServerAI").disabled = $("pfAI").disabled;
+      showAIAvailability(status, message);
+    }
+
+    $("pfAssistant").addEventListener("toggle", () => {
+      if ($("pfAssistant").open) {
+        if (showDeviceSetup) checkAIAvailability();
+        serverAvailabilityCheck ??= checkServerAvailability();
+      } else {
+        stopSetup("check", "Setup stopped on this page. The browser may continue its download.");
+      }
+    });
+    $("pfCheckAI").addEventListener("click", checkAIAvailability);
+    $("pfCancelSetup").addEventListener("click", () => {
+      stopSetup("check", "Setup cancelled on this page. The browser may continue its download.");
+      $("pfCheckAI").focus();
+    });
+    $("pfSetupAI").addEventListener("click", async () => {
+      if (activeSetup || activeDraft || aiAvailability !== "downloadable") return;
+      ++availabilityRevision;
+      const controller = new AbortController();
+      activeSetup = controller;
+      $("pfAI").disabled = true;
+      $("pfServerAI").disabled = true;
+      showAIAvailability("setting-up", "Waiting for the browser to prepare the download…");
+      setupProgress.removeAttribute("value");
+      setupProgress.hidden = false;
+      $("pfCancelSetup").focus();
+      try {
+        await PF.setupOnDevice(controller.signal, (event) => {
+          if (activeSetup !== controller || !Number.isFinite(event.loaded)) return;
+          if (event.loaded >= 1) {
+            setupProgress.removeAttribute("value");
+            setupStatus.textContent = "Download complete. The browser is preparing the model…";
+          } else {
+            setupProgress.value = Math.max(0, event.loaded);
+            setupStatus.textContent = `Browser model download: ${Math.floor(setupProgress.value * 100)}%.`;
+          }
+        });
+        if (activeSetup !== controller) return;
+        const focusWasOnCancel = document.activeElement === $("pfCancelSetup");
+        stopSetup("available", "On-device AI is ready. Choose Draft with on-device AI separately.");
+        if (focusWasOnCancel && !$("pfAI").disabled) $("pfAI").focus();
+      } catch (error) {
+        if (activeSetup !== controller) return;
+        const focusWasOnCancel = document.activeElement === $("pfCancelSetup");
+        const message = error?.name === "NotAllowedError"
+          ? "The browser did not allow model setup."
+          : error?.name === "AbortError" ? "The browser stopped model setup." : "The browser could not finish model setup.";
+        stopSetup("check", `${message} Check availability or use local rules.`);
+        if (focusWasOnCancel) $("pfCheckAI").focus();
+      }
+    });
+
+    function cancelDraft(message = "") {
+      if (!activeDraft) return;
+      const controller = activeDraft;
+      activeDraft = null;
+      controller.abort();
+      $("pfAI").disabled = recorded || Boolean(activeSetup);
+      $("pfServerAI").disabled = $("pfAI").disabled;
+      $("pfCancelAI").hidden = true;
+      $("pfDraftStatus").textContent = message;
+    }
+
+    function showDraft(parsed, currency, source) {
+      if (parsed.error) return goalError(parsed.error, goal);
+      draftCap.value = parsed.maxPositionWeightPct;
+      draftCash.value = parsed.minCashReserve;
+      $("pfDraftUnit").textContent = currency;
+      $("pfDraftStatus").textContent = source;
+      $("pfDraft").hidden = false;
+      draftCap.focus();
+    }
+
+    $("pfCancelAI").addEventListener("click", () => {
+      cancelDraft("Draft cancelled.");
+      $("pfAI").focus();
+    });
+    function stopAI() {
+      ++availabilityRevision;
+      stopSetup("check", "Setup stopped on this page. The browser may continue its download.");
+      cancelDraft();
+    }
+    window.addEventListener("pagehide", stopAI);
+    $("modeSandboxBtn").addEventListener("click", stopAI);
+    async function checkServerAvailability() {
+      try {
+        const response = await fetch("/api/preflight/ai/status", {
+          credentials: "omit", signal: AbortSignal.timeout(5000),
+        });
+        if (!response.ok) throw new Error("Status unavailable");
+        const enabled = (await response.json()).enabled === true;
+        $("pfServerAI").hidden = !enabled;
+        $("pfServerAINotice").hidden = !enabled;
+      } catch {
+        serverAvailabilityCheck = undefined;
+      }
+    }
+
+    async function draftWithAI(useServer) {
+      if (activeDraft || activeSetup || recorded) return;
+      resetDraft();
+      const currency = $("pfCurrency").value;
+      const text = goal.value;
+      const grounded = PF.parseRiskGoal(text, currency, true);
+      if (grounded.error) {
+        if (!useServer) checkAIAvailability();
+        return goalError(grounded.error, goal);
+      }
+      markResultStale();
+      const controller = new AbortController();
+      activeDraft = controller;
+      $("pfAI").disabled = true;
+      $("pfServerAI").disabled = true;
+      $("pfCancelAI").hidden = false;
+      $("pfDraftStatus").textContent = useServer ? "Waiting for server AI…" : "Drafting on this device…";
+      const timer = setTimeout(() => {
+        if (activeDraft === controller) cancelDraft("Draft timed out. Use local rules instead.");
+      }, 15000);
+      controller.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+      try {
+        let parsed;
+        if (useServer) {
+          const response = await fetch("/api/preflight/ai/draft", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ goal: text, currency }),
+            signal: controller.signal,
+          });
+          const reply = await response.json();
+          parsed = response.ok && reply.currency === currency &&
+            typeof reply.maxPositionWeightPct === "string" && typeof reply.minCashReserve === "string" &&
+            Number(reply.maxPositionWeightPct) === grounded.maxPositionWeightPct &&
+            Number(reply.minCashReserve) === grounded.minCashReserve
+            ? grounded : { error: "Server AI could not verify the draft. Use local rules or try again." };
+        } else {
+          parsed = await PF.draftOnDevice(text, currency, controller.signal);
+        }
+        if (activeDraft !== controller) return;
+        cancelDraft();
+        if (goal.value === text && currency === $("pfCurrency").value) {
+          if (parsed.availability) {
+            ++availabilityRevision;
+            showAIAvailability(parsed.availability);
+          }
+          showDraft(parsed, currency, `${useServer ? "Server AI" : "On-device AI"} draft · Values verified against the goal before editing.`);
+        }
+      } catch {
+        if (activeDraft !== controller) return;
+        cancelDraft();
+        goalError("AI drafting failed. Try Preview limits with the local rules example.", goal);
+      }
+    }
+
+    $("pfAI").addEventListener("click", () => {
+      showDeviceSetup = true;
+      draftWithAI(false);
+    });
+    $("pfServerAI").addEventListener("click", () => {
+      if (!$("pfServerAI").hidden) draftWithAI(true);
+    });
+
+    function clearOptionalError() {
+      if (!invalidOptionalField) return;
+      invalidOptionalField.removeAttribute("aria-invalid");
+      invalidOptionalField.removeAttribute("aria-describedby");
+      invalidOptionalField = null;
+      optionalError.hidden = true;
+      optionalError.textContent = "";
+    }
+
+    for (const id of OPTIONAL_NUMBER_IDS) {
+      $(id).addEventListener("input", (ev) => {
+        if (ev.target === invalidOptionalField) clearOptionalError();
+      });
+    }
+
+    function resetDraft() {
+      cancelDraft();
+      $("pfDraftStatus").textContent = "";
+      $("pfDraft").hidden = true;
+      draftCap.value = draftCash.value = "";
+      $("pfDraftUnit").textContent = "";
+      $("pfGoalError").hidden = true;
+      $("pfGoalError").textContent = "";
+      $("pfRunBtn").textContent = goal.value.trim() ? "Review goal before running" : "Run Read-Only Preflight";
+    }
+
+    function goalError(message, field) {
+      $("pfGoalError").textContent = message;
+      $("pfGoalError").hidden = false;
+      field.focus();
+    }
+
+    goal.addEventListener("input", () => {
+      resetDraft();
+      markResultStale();
+    });
+    $("pfDiscard").addEventListener("click", () => {
+      goal.value = "";
+      resetDraft();
+      markResultStale();
+      goal.focus();
+    });
+    $("pfPreview").addEventListener("click", () => {
+      resetDraft();
+      markResultStale();
+      const currency = $("pfCurrency").value;
+      showDraft(PF.parseRiskGoal(goal.value, currency), currency, "Local rules preview");
+    });
+    for (const field of [draftCap, draftCash]) {
+      field.addEventListener("input", markResultStale);
+    }
+    $("pfApply").addEventListener("click", () => {
+      if ($("pfDraft").hidden || $("pfDraftUnit").textContent !== $("pfCurrency").value) {
+        return goalError("Preview the goal again for this currency.", goal);
+      }
+      for (const field of [draftCap, draftCash]) {
+        if (!field.validity.valid || !/^\d+(?:\.\d{1,2})?$/.test(field.value)) {
+          return goalError("Enter a cap of 0.01–100% and nonnegative cash below 10 trillion, with up to two decimals.", field);
+        }
+      }
+      $("pfGoalError").hidden = true;
+      runCheck({ maxPositionWeightPct: draftCap.valueAsNumber, minCashReserve: draftCash.valueAsNumber });
+    });
+
     $("pfForm").addEventListener("submit", (ev) => {
       ev.preventDefault();
+      if (recorded) return $("pfNextProposal").focus();
+      if (goal.value.trim()) {
+        $("pfAssistant").open = true;
+        if ($("pfDraft").hidden) $("pfPreview").click();
+        else $("pfApply").focus();
+        return;
+      }
+      runCheck();
+    });
+
+    function runCheck(draft) {
       hideToast();
+      if (recorded) return $("pfNextProposal").focus();
+      if (agent.value && (!profileKey() || appliedProfile !== profileKey())) {
+        showToast("Review and apply the agent profile for this currency first.");
+        (profileKey() ? $("pfAcceptPolicy") : $("pfCurrency")).focus();
+        return;
+      }
+      clearOptionalError();
+      for (const id of OPTIONAL_NUMBER_IDS) {
+        const field = $(id);
+        const error = optionalNumberError(field);
+        if (!error) continue;
+        invalidOptionalField = field;
+        field.setAttribute("aria-invalid", "true");
+        field.setAttribute("aria-describedby", optionalError.id);
+        optionalError.textContent = error;
+        optionalError.hidden = false;
+        $("pfLimitsDetails").open = true;
+        field.focus();
+        return;
+      }
+      if (draft) {
+        for (const [field, manual] of [[draftCap, $("pfLimPosPct")], [draftCash, $("pfLimMinCash")]]) {
+          if (manual.value && manual.valueAsNumber !== field.valueAsNumber) {
+            return goalError("This limit conflicts with Step 3. Match the values or clear the manual limit.", field);
+          }
+        }
+      }
       refreshCsvPreview();
+      const trade = {
+        side: pfState.side,
+        symbol: $("pfSymbol").value,
+        quantity: $("pfQty").value,
+        price: $("pfPrice").value,
+      };
       const result = PF.evaluatePreflight({
         currency: $("pfCurrency").value,
         snapshotTimestamp: $("pfTimestamp").value,
@@ -1935,18 +2403,27 @@
           maxOrderNotional: $("pfLimOrdNotional").value,
           maxGrossExposurePct: $("pfLimGrossPct").value,
           minCashReserve: $("pfLimMinCash").value,
+          ...draft,
         },
-        trade: {
-          side: pfState.side,
-          symbol: $("pfSymbol").value,
-          quantity: $("pfQty").value,
-          price: $("pfPrice").value,
-        },
+        trade,
       });
-      renderPreflightResult(result);
-    });
+      renderPreflightResult(result, draft, trade);
+    }
 
     $("pfClearBtn").addEventListener("click", () => {
+      stopAI();
+      usage.clear();
+      recorded = false;
+      pendingReview = null;
+      agent.value = previousAgent = appliedProfile = "";
+      $("pfHistory").replaceChildren();
+      $("pfTotals").textContent = "";
+      $("pfMonitor").hidden = true;
+      showPolicy();
+      clearOptionalError();
+      goal.value = "";
+      resetDraft();
+      $("pfAssistant").open = false;
       pfState.csvResult = null;
       pfState.hasResult = false;
       pfState.isStale = false;

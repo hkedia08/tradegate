@@ -250,6 +250,18 @@ Every decision, dry-run check, fill, policy update, and kill-switch transition a
 
 ## 6. Web UI & Multi-Session Architecture (`ui/`)
 
+### Agent governance in the Python gateway
+
+Merge [this agent profile example](agent-policy.example.yaml) into an operator-owned `policy.yaml` and load it with the existing risk config option. With no profiles, existing calls work unchanged. With profiles, pass a configured `agent_id` to `TradeGateway` or MCP; an omitted or unknown ID fails closed. Profiles restrict sides and unqualified or `MARKET:SYMBOL` names (a block wins), and apply order and cumulative caps to the risk-approved quantity and its conservative notional in account currency. Global limits still run; neither an agent role nor a human approval can override them.
+
+The session is the lifetime of the engine state ledger, not the process or calendar day. A restart does not reset usage; using an agent with a different account currency after its first debit is blocked. Only a risk-approved submission reservation debits; dry runs and duplicate retries do not. This is reserved notional, not realized turnover: closed, rejected, and ambiguous broker submissions keep the debit, and only a proven internal pre-send withdrawal refunds it. Agent order IDs outlive general order-record pruning. Named-agent submissions use broker marks, not caller-provided price overrides. The existing operator-side `approve_hitl` method authorizes only the matching proposal and exposure; authorization is not durable across restart and is not exposed as an MCP tool. `get_agent_status` is read-only and shows remaining budget, role permissions, and recent decision summaries.
+
+Agent IDs are role selectors, not authenticated user identities. Bind an agent-specific MCP server to its profile with `TRADEGATE_AGENT_ID` and restrict access to the underlying paper broker, policy/state files, and operator tools. Independent processes cannot share a state directory as simultaneous writers. Browser profile simulations do not change this policy or populate the Python ledger.
+
+### Server AI draft boundary
+
+Server AI is optional and disabled by default. `GET /api/preflight/ai/status` exposes only whether it is configured. An explicit `POST /api/preflight/ai/draft` sends the bounded goal and currency, never holdings or orders, and returns only a verified holding cap and cash minimum. TradeGate does not persist or log these payloads. The configured provider may have its own retention policy. The endpoint enforces a 15-second deadline, limits concurrent work and requests per direct peer IP, and rejects redirects and private DNS destinations (except expressly configured loopback). A reverse proxy can make visitors share one IP quota; add operator-managed access controls before exposing this optional endpoint publicly.
+
 The Web UI (`tradegate ui`) runs on Python's stdlib `ThreadingHTTPServer` with zero npm build steps and zero external CDN calls.
 
 ### Key Patterns Used

@@ -14,15 +14,17 @@ import dataclasses
 import hashlib
 import secrets
 import threading
+from collections import deque
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, Inexact, localcontext
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from tradegate.core.models import (
     AccountSnapshot,
     Fill,
+    HumanReview,
     Instrument,
     Order,
     OrderStatus,
@@ -139,6 +141,7 @@ class DefaultRiskEngine:
         self._hitl_pending: dict[str, dict[str, Any]] = {}
         self._hitl_approved: dict[str, str] = {}
         self._hitl_approved_coids: dict[str, str] = {}
+        self._agent_approvals: dict[str, tuple[object, ...]] = {}
         self._process_lock: ProcessLock | None = None
         self.state = RiskState()
         self._startup()
@@ -278,14 +281,13 @@ class DefaultRiskEngine:
             pending = self._hitl_pending.pop(clean_token, None)
             if pending is None:
                 raise ValueError(f"unknown or already consumed HITL approval token: {clean_token!r}")
-            self._hitl_approved[clean_token] = clean_actor
             coid = str(pending["client_order_id"])
-            self._hitl_approved_coids[coid] = clean_token
             record = self.audit.append(
                 "hitl_approved",
                 {
                     "approval_token": clean_token,
                     "client_order_id": coid,
+                    "agent_id": pending["agent_id"],
                     "symbol": pending["symbol"],
                     "side": pending["side"],
                     "quantity": pending["quantity"],
@@ -294,6 +296,11 @@ class DefaultRiskEngine:
                     "reason": clean_reason,
                 },
             )
+            if pending["agent_binding"] is not None:
+                self._agent_approvals[coid] = pending["agent_binding"]
+            else:
+                self._hitl_approved[clean_token] = clean_actor
+                self._hitl_approved_coids[coid] = clean_token
             return {
                 "approved": True,
                 "approval_token": clean_token,
@@ -306,7 +313,7 @@ class DefaultRiskEngine:
     def pending_hitl_approvals(self) -> list[dict[str, Any]]:
         """Return currently pending human-in-the-loop soft-cap approval requests."""
         with self._lock:
-            return [dict(item) for item in self._hitl_pending.values()]
+            return [{k: v for k, v in item.items() if k != "agent_binding"} for item in self._hitl_pending.values()]
 
     def _is_hitl_authorized(self, order: Order) -> bool:
         if order.client_order_id in self._hitl_approved_coids:
@@ -321,22 +328,30 @@ class DefaultRiskEngine:
         self,
         ctx: CheckContext,
         qty: Quantity,
-        notional: Decimal,
         now: datetime,
+        *,
+        review: HumanReview,
+        binding: tuple[object, ...] | None,
     ) -> str:
         for tok, existing in self._hitl_pending.items():
-            if existing["client_order_id"] == ctx.order.client_order_id:
+            if existing["client_order_id"] == ctx.order.client_order_id and existing["agent_binding"] == binding:
                 return tok
         token = f"hitl-{secrets.token_hex(6)}"
         self._hitl_pending[token] = {
             "approval_token": token,
             "client_order_id": ctx.order.client_order_id,
+            "agent_id": ctx.order.agent_id,
+            "agent_binding": binding,
             "symbol": ctx.order.instrument.symbol,
             "market": ctx.order.instrument.market.value,
             "side": ctx.order.side.value,
             "quantity": qty,
-            "notional": f"{notional:.2f}",
-            "soft_notional_limit": f"{self.config.limits.soft_notional_limit:.2f}",
+            "notional": str(review.notional),
+            "currency": review.currency,
+            "threshold": str(review.threshold),
+            "policy_field": review.policy_field,
+            "comparator": review.comparator,
+            **({"soft_notional_limit": str(review.threshold)} if review.policy_field == "soft_notional_limit" else {}),
             "created_at": now.isoformat(),
         }
         return token
@@ -403,9 +418,13 @@ class DefaultRiskEngine:
                 )
                 return
             acct, record = found
+            debit = self.state.agent_orders.get(fill.client_order_id)
+            agent_fields = {"agent_id": debit[0]} if debit else {}
             key = _fill_key(fill)
             if key in record.fill_keys:
-                self.audit.append("fill_duplicate", {"client_order_id": fill.client_order_id, "fill_key": key})
+                self.audit.append(
+                    "fill_duplicate", {"client_order_id": fill.client_order_id, "fill_key": key, **agent_fields}
+                )
                 return
             problems = []
             if fill.quantity <= 0:
@@ -419,7 +438,9 @@ class DefaultRiskEngine:
             if problems:
                 text = "; ".join(problems)
                 self._reconciliation_failure(fill.client_order_id, text)
-                self.audit.append("fill_inconsistent", {"client_order_id": fill.client_order_id, "problems": text})
+                self.audit.append(
+                    "fill_inconsistent", {"client_order_id": fill.client_order_id, "problems": text, **agent_fields}
+                )
                 return
             late = not record.open
             record.fill_keys.append(key)
@@ -442,6 +463,7 @@ class DefaultRiskEngine:
                     "filled_quantity": record.filled_quantity,
                     "open": record.open,
                     "late": late,
+                    **agent_fields,
                 },
             )
             if late:
@@ -474,7 +496,15 @@ class DefaultRiskEngine:
             if found is None or not found[1].open:
                 return
             found[1].open = False
-            self._commit("order_closed", {"client_order_id": client_order_id, "status": status.value})
+            debit = self.state.agent_orders.get(client_order_id)
+            self._commit(
+                "order_closed",
+                {
+                    "client_order_id": client_order_id,
+                    "status": status.value,
+                    **({"agent_id": debit[0]} if debit else {}),
+                },
+            )
 
     def revoke_sell_credit(self, client_order_id: str) -> None:
         """Mark a sell so it never funds buys under ``limits.credit_pending_sells``."""
@@ -494,7 +524,11 @@ class DefaultRiskEngine:
             if record.filled_quantity or record.fill_keys or not record.open:
                 return False
             del acct.orders[client_order_id]
-            self._commit("approval_withdrawn", {"client_order_id": client_order_id, "reason": reason.strip()})
+            debit = self.state.agent_orders.pop(client_order_id, None)
+            self._commit(
+                "approval_withdrawn",
+                {"client_order_id": client_order_id, "reason": reason.strip(), "agent_id": debit[0] if debit else None},
+            )
             return True
 
     # ------------------------------------------------------------ internals
@@ -673,6 +707,61 @@ class DefaultRiskEngine:
         audit_hash = self._safe_audit_decision(event, decision, account, metrics or {}, warnings)
         return dataclasses.replace(decision, audit_hash=audit_hash)
 
+    def _agent_usage(self, agent_id: str) -> tuple[str | None, Decimal]:
+        currency = None
+        used = ZERO
+        with localcontext(prec=128) as decimal_context:
+            decimal_context.traps[Inexact] = True
+            for name, unit, debit in self.state.agent_orders.values():
+                if name != agent_id:
+                    continue
+                if currency is not None and currency != unit:
+                    raise RiskStateError("agent ledger contains mixed account currencies")
+                currency = unit
+                used += debit
+        return currency, used
+
+    def get_agent_status(self, agent_id: str) -> dict[str, Any]:
+        with self._lock, localcontext(prec=128) as decimal_context:
+            decimal_context.traps[Inexact] = True
+            profile = self.config.agents.get(agent_id)
+            if profile is None:
+                return {"configured": False, "agent_id": agent_id}
+            currency, used = self._agent_usage(agent_id)
+            records = iter_audit_log(self.audit.path) if self.audit.path is not None else self.audit.records()
+            recent = deque(
+                (
+                    {key: record[key] for key in ("seq", "ts", "event", "approved", "hash")}
+                    | {"requires_human_approval": record.get("requires_human_approval", False)}
+                    for record in records
+                    if record.get("agent_id") == agent_id and record["event"] in {"decision", "dry_run_check"}
+                ),
+                maxlen=10,
+            )
+            return {
+                "configured": True,
+                "agent_id": agent_id,
+                "permissions": profile.model_dump(mode="json"),
+                "currency": currency,
+                "used": str(used),
+                "remaining": str(max(ZERO, profile.max_session_notional - used)),
+                "recent_decisions": list(reversed(recent)),
+                "fatal_reason": self._fatal,
+            }
+
+    def _agent_notional(self, ctx: CheckContext, qty: Quantity) -> Decimal:
+        with localcontext(prec=96) as decimal_context:
+            decimal_context.traps[Inexact] = True
+            if ctx.ref_price_local is None or ctx.fx is None:
+                raise RiskStateError("agent notional requires a reference price and FX rate")
+            if ctx.order.limit_price is not None and ctx.order.limit_price > 0:
+                price = ctx.order.limit_price
+            else:
+                price = ctx.ref_price_local
+                if ctx.is_buy:
+                    price *= ONE + self.config.limits.market_order_price_buffer_pct
+            return price * ctx.fx * qty
+
     def _check(
         self,
         order: Order,
@@ -684,6 +773,17 @@ class DefaultRiskEngine:
         event = "dry_run_check" if dry_run else "decision"
         if self._fatal:
             return self._reject_early(event, order, account, f"risk engine unavailable: {self._fatal}")
+        role = self.config.agents.get(order.agent_id) if order.agent_id is not None else None
+        if role is None and (self.config.agents or order.agent_id is not None):
+            return self._reject_early(event, order, account, "agent: a configured agent_id is required")
+        if role is not None:
+            symbols = {order.instrument.symbol, instrument_key(order.instrument)}
+            if order.side not in role.allowed_sides:
+                return self._reject_early(event, order, account, "agent: proposal side is not permitted")
+            if symbols.intersection(role.blocked_symbols) or (
+                role.allowed_symbols is not None and not symbols.intersection(role.allowed_symbols)
+            ):
+                return self._reject_early(event, order, account, "agent: symbol is not permitted")
         ks: KillSwitchStatus | None
         try:
             ks = self.kill_switch.status()
@@ -740,20 +840,66 @@ class DefaultRiskEngine:
             approved_qty = None
 
         soft_cap = self.config.limits.soft_notional_limit
+        agent_debit: Decimal | None = None
+        if approved_qty is not None and role is not None and order.agent_id is not None:
+            currency, used = self._agent_usage(order.agent_id)
+            agent_debit = self._agent_notional(ctx, approved_qty)
+            with localcontext(prec=128) as decimal_context:
+                decimal_context.traps[Inexact] = True
+                if currency is not None and currency != account.currency:
+                    reasons.append("agent: account currency differs from this budget ledger")
+                if role.max_order_notional is not None and agent_debit > role.max_order_notional:
+                    reasons.append("agent: maximum order notional exceeded")
+                if used + agent_debit > role.max_session_notional:
+                    reasons.append("agent: remaining session budget exceeded")
+            if reasons:
+                approved_qty = None
         hitl_token: str | None = None
-        if (
-            approved_qty is not None
-            and soft_cap is not None
-            and ctx.unit_price is not None
-            and not is_full_exit(ctx, approved_qty)
-        ):
-            effective_notional = ctx.notional(approved_qty)
-            if effective_notional > soft_cap and not self._is_hitl_authorized(order):
-                hitl_token = self._issue_hitl_token(ctx, approved_qty, effective_notional, now)
+        if approved_qty is not None:
+            effective_notional = agent_debit if agent_debit is not None else ctx.notional(approved_qty)
+            review = None
+            if soft_cap is not None and effective_notional > soft_cap and not is_full_exit(ctx, approved_qty):
+                review = HumanReview(
+                    effective_notional, account.currency, soft_cap, "soft_notional_limit", order.agent_id
+                )
+            agent_threshold = role.human_review_notional if role is not None else None
+            if (
+                agent_threshold is not None
+                and effective_notional >= agent_threshold
+                and (review is None or agent_threshold <= review.threshold)
+            ):
+                review = HumanReview(
+                    effective_notional, account.currency, agent_threshold, "human_review_notional", order.agent_id
+                )
+            binding = (
+                (
+                    order.agent_id,
+                    account.account_id,
+                    order.instrument,
+                    order.strategy_id,
+                    order.side,
+                    order.order_type,
+                    order.limit_price,
+                    order.quantity,
+                    approved_qty,
+                    effective_notional,
+                    account.currency,
+                )
+                if role is not None
+                else None
+            )
+            authorized = (
+                self._agent_approvals.get(order.client_order_id) == binding
+                if binding is not None
+                else self._is_hitl_authorized(order)
+            )
+            if review is not None and not authorized:
+                hitl_token = self._issue_hitl_token(ctx, approved_qty, now, review=review, binding=binding)
                 adjusted = approved_qty if approved_qty != order.quantity else None
                 hitl_reason = (
-                    f"REQUIRE_HUMAN_APPROVAL: order notional {effective_notional:.2f} exceeds "
-                    f"soft_notional_limit {soft_cap:.2f}; human approval required (token={hitl_token})"
+                    f"REQUIRE_HUMAN_APPROVAL: order notional {effective_notional} {review.currency} "
+                    f"{review.comparator} {review.policy_field} {review.threshold}; "
+                    f"human approval required (token={hitl_token})"
                 )
                 decision = RiskDecision(
                     False,
@@ -763,6 +909,7 @@ class DefaultRiskEngine:
                     warnings=status.warnings,
                     requires_human_approval=True,
                     approval_token=hitl_token,
+                    human_review=review,
                 )
                 approved_qty = None
 
@@ -776,6 +923,9 @@ class DefaultRiskEngine:
             decision = RiskDecision(True, order, tuple(text), adjusted, warnings=status.warnings)
             if not dry_run:
                 self._record_approval(ctx, approved_qty, now)
+                if order.agent_id is not None and agent_debit is not None:
+                    self.state.agent_orders[order.client_order_id] = (order.agent_id, account.currency, agent_debit)
+                    self._agent_approvals.pop(order.client_order_id, None)
 
         metrics = self._metrics(ctx, approved_qty)
         if dry_run:
@@ -816,6 +966,8 @@ class DefaultRiskEngine:
             self._save()
         except Exception as exc:
             self._fail(f"risk state could not be persisted after audit: {exc}")
+            if order.agent_id is not None:
+                return RiskDecision(False, order, ("agent reservation could not be finalized; reconcile state",))
         return dataclasses.replace(decision, audit_hash=str(record["hash"]))
 
     def _rollback(
@@ -830,6 +982,7 @@ class DefaultRiskEngine:
     ) -> RiskDecision:
         if decision.approved:
             acct.orders.pop(decision.order.client_order_id, None)
+            self.state.agent_orders.pop(decision.order.client_order_id, None)
         self.state.pending = None
         try:
             self._save()
@@ -981,7 +1134,7 @@ class DefaultRiskEngine:
         return value, cash
 
     def _duplicate_reason(self, acct: AccountState, account_id: str, order: Order, now: datetime) -> str | None:
-        if self._find_record(order.client_order_id) is not None:
+        if order.client_order_id in self.state.agent_orders or self._find_record(order.client_order_id) is not None:
             return f"duplicate: client_order_id {order.client_order_id!r} was already approved"
         window = timedelta(seconds=self.config.limits.duplicate_window_seconds)
         if window <= timedelta(0):
@@ -1077,6 +1230,15 @@ class DefaultRiskEngine:
         if decision.requires_human_approval:
             payload["requires_human_approval"] = True
             payload["approval_token"] = decision.approval_token
+            if decision.human_review is not None:
+                payload["human_review"] = dataclasses.asdict(decision.human_review) | {
+                    "comparator": decision.human_review.comparator
+                }
+        if decision.order.agent_id is not None:
+            payload["agent_id"] = decision.order.agent_id
+            debit = self.state.agent_orders.get(decision.order.client_order_id)
+            if decision.approved and debit is not None and debit[0] == decision.order.agent_id:
+                payload["agent_notional"] = debit[2]
         return payload
 
     def _safe_audit_decision(

@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from contextlib import contextmanager
 from html import escape
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -113,6 +114,112 @@ def test_ui_index_and_initial_state(ui_server: tuple[str, Path]) -> None:
     assert state["risk"]["position_cap_pct"] == 20.0
     assert state["audit"]["ok"] is True
     assert state["audit"]["records"] >= 2
+
+
+def test_server_ai_routes_use_only_grounded_goals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = []
+    reply: dict[str, Any] = {"status": 200, "content": '[35,200,"USD"]'}
+
+    class ModelHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            seen.append(
+                (
+                    self.path,
+                    self.headers["Authorization"],
+                    json.loads(self.rfile.read(int(self.headers["Content-Length"]))),
+                )
+            )
+            self.send_response(reply["status"])
+            if reply["status"] == 302:
+                self.send_header("Location", "/must-not-follow")
+            self.end_headers()
+            self.wfile.write(json.dumps({"choices": [{"message": {"content": reply["content"]}}]}).encode())
+
+    status_path = "/api/preflight/ai/status"
+    draft_path = "/api/preflight/ai/draft"
+    goal = "Limit every position to 35 percent and retain at least $200 in cash"
+    payload = {"goal": goal, "currency": "USD"}
+    monkeypatch.setenv("TRADEGATE_AI_API_KEY", "local-test-key")
+    monkeypatch.setenv("TRADEGATE_AI_MODEL", "fake")
+    for bad in ("http://example.test", "https://192.168.0.1", "https://user@example.test", "file:///tmp/test"):
+        monkeypatch.setenv("TRADEGATE_AI_BASE_URL", bad)
+        with create_ui_server(host="127.0.0.1", port=0, state_dir=tmp_path / "disabled") as disabled:
+            assert not disabled.goal_drafter.enabled
+    with ThreadingHTTPServer(("127.0.0.1", 0), ModelHandler) as model:
+        monkeypatch.setenv("TRADEGATE_AI_BASE_URL", f"http://127.0.0.1:{model.server_port}/v1")
+        worker = threading.Thread(target=model.serve_forever, daemon=True)
+        worker.start()
+        try:
+            with _serve_ui(create_ui_server(host="127.0.0.1", port=0, state_dir=tmp_path / "enabled")) as url:
+                assert _http_request(url, "GET", status_path) == (200, {"enabled": True})
+                assert _http_request(url, "POST", draft_path, payload | {"holdings": "private"})[0] == 400
+                assert _http_request(url, "POST", draft_path, payload | {"goal": goal + " and execute it"})[0] == 400
+                assert not seen
+                code, result, headers = _http_request_full(url, "POST", draft_path, payload)
+                assert code == 200 and result == {
+                    "maxPositionWeightPct": "35",
+                    "minCashReserve": "200",
+                    "currency": "USD",
+                }
+                assert "set-cookie" not in headers and headers["cache-control"] == "no-store"
+                path, authorization, body = seen[0]
+                assert path == "/v1/chat/completions" and authorization == "Bearer local-test-key"
+                assert body["messages"][-1]["content"] == f"Snapshot currency: USD. Goal: {goal}"
+                for content in ('[35,200,"INR"]', "invalid"):
+                    reply["content"] = content
+                    assert _http_request(url, "POST", draft_path, payload)[0] == 502
+                reply["status"] = 302
+                assert _http_request(url, "POST", draft_path, payload)[0] == 502
+                assert _http_request(url, "POST", draft_path, payload)[0] == 429
+                assert len(seen) == 4
+        finally:
+            model.shutdown()
+            worker.join(timeout=5)
+
+
+def test_server_ai_validates_resolved_address_and_bounds_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    import socket
+
+    from tradegate.ui import ai
+
+    monkeypatch.setenv("TRADEGATE_AI_BASE_URL", "https://model.example.test/v1")
+    monkeypatch.setenv("TRADEGATE_AI_API_KEY", "local-test-key")
+    monkeypatch.setenv("TRADEGATE_AI_MODEL", "fake")
+    service = ai.GoalDrafter()
+    payload = {"goal": "cap each holding at 35%, keep $200 cash", "currency": "USD"}
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *_args, **_kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", 443))],
+    )
+
+    def no_socket(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("The configured HTTPS hostname resolved to a private address; must not connect.")
+
+    monkeypatch.setattr(socket, "create_connection", no_socket)
+    with pytest.raises(ai.DraftError) as rejected:
+        service.draft("test-peer", payload)
+    assert rejected.value.status == 502
+
+    unblock = threading.Event()
+    finished = threading.Event()
+
+    def wait_for_model(*_args: Any) -> bytes:
+        try:
+            unblock.wait(5)
+            return b"{}"
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(ai, "_TIMEOUT", 0.05)
+    monkeypatch.setattr(service, "_request", wait_for_model)
+    try:
+        with pytest.raises(ai.DraftError) as timeout:
+            service.draft("test-peer", payload)
+        assert timeout.value.status == 504
+    finally:
+        unblock.set()
+        assert finished.wait(2)
 
 
 def test_ui_custom_order_dry_run_and_submit(ui_server: tuple[str, Path]) -> None:
@@ -816,6 +923,590 @@ def test_ui_primary_read_only_order_preflight_entry_and_asset(ui_server: tuple[s
     assert "sessionStorage" not in pf_js
 
 
+@pytest.fixture
+def expected_preflight_requests() -> list[str]:
+    return []
+
+
+@pytest.fixture(params=[390, 1366])
+def governance_page(
+    ui_server: tuple[str, Path], request: pytest.FixtureRequest, expected_preflight_requests: list[str]
+) -> Iterator[Any]:
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as pw:
+        if not Path(pw.chromium.executable_path).exists():
+            pytest.skip("Playwright Chromium not installed")
+        browser = pw.chromium.launch()
+        page = browser.new_page(viewport={"width": request.param, "height": 844}, is_mobile=request.param < 500)
+        page.set_default_timeout(4000)
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(ui_server[0])
+        storage = "JSON.stringify([localStorage, sessionStorage, document.cookie])"
+        initial_storage = page.evaluate(storage)
+        page.evaluate("""() => {
+            window.storageWrites = 0;
+            const setItem = Storage.prototype.setItem;
+            Storage.prototype.setItem = function(key, value) {
+                window.storageWrites++;
+                return setItem.call(this, key, value);
+            };
+        }""")
+        requests = []
+        page.on("request", lambda req: requests.append(req.url.removeprefix(ui_server[0])))
+        page.click("#pfPasteToggleBtn")
+        page.fill("#pfCsvText", "symbol,quantity,average_price,last_price\nSECRETXYZ,500,1,1")
+        page.select_option("#pfCurrency", "USD")
+        page.fill("#pfCash", "5000")
+        yield page
+        assert not errors
+        assert requests == expected_preflight_requests
+        assert page.evaluate(storage) == initial_storage
+        assert page.evaluate("storageWrites") == 0
+        browser.close()
+
+
+def test_agent_budgets_and_history(governance_page: Any, expected_preflight_requests: list[str]) -> None:
+    page = governance_page
+    expected_preflight_requests.append("/api/preflight/ai/status")
+    page.click("#pfLimitsDetails summary")
+    page.fill("#pfLimPosPct", "100")
+
+    def propose(profile: str, qty: str, *, sell: bool = False) -> None:
+        if page.input_value("#pfAgent") != profile:
+            page.select_option("#pfAgent", profile)
+        page.click("#pfAcceptPolicy")
+        page.click("#pfSellBtn" if sell else "#pfBuyBtn")
+        page.fill("#pfSymbol", "SECRETXYZ")
+        page.fill("#pfPrice", "1")
+        page.fill("#pfQty", qty)
+        page.press("#pfQty", "Enter")
+
+    decision = page.locator("#pfAgentResult")
+    page.select_option("#pfAgent", "research")
+    page.click("#pfRunBtn")
+    assert page.evaluate("document.activeElement.id") == "pfAcceptPolicy"
+    assert not page.is_visible("#pfVerdictBox")
+    propose("research", "1")
+    assert decision.get_attribute("data-decision") == "BLOCKED"
+    assert "does not permit" in decision.inner_text()
+    page.click("#pfRecord")
+    assert "no debit" in page.inner_text("#pfHistory")
+    assert page.is_disabled("#pfRunBtn")
+    page.click("#pfNextProposal")
+    assert not page.input_value("#pfQty")
+    propose("allocation", "250")
+    assert decision.get_attribute("data-decision") == "HUMAN REVIEW"
+    page.click("#pfRunBtn")
+    assert "$0.00 used" in decision.inner_text()
+    page.fill("#pfQty", "800")
+    assert page.is_disabled("#pfRecord")
+    page.click("#pfRunBtn")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.click("#pfRecord")
+    assert page.locator("#pfHistory li").count() == 2
+    assert "$800.00 used of $1,000.00" in page.inner_text("#pfPermissions")
+    assert not page.is_visible("#pfRecord")
+    page.click("#pfNextProposal")
+    propose("allocation", "201")
+    assert "exceeds remaining" in decision.inner_text()
+    assert "$200.00 available" in decision.inner_text()
+    for qty in ("200.0000000000001", "200.00000000000000000000001"):
+        page.fill("#pfQty", qty)
+        page.click("#pfRunBtn")
+        assert decision.get_attribute("data-decision") == "BLOCKED"
+        assert "This proposal: $200.01" in decision.inner_text()
+    page.fill("#pfQty", "200." + "0" * 28 + "1")
+    page.click("#pfRunBtn")
+    assert decision.get_attribute("data-decision") == "BLOCKED"
+    assert "supported range" in decision.inner_text()
+    page.fill("#pfQty", "2e2")
+    page.click("#pfRunBtn")
+    assert not page.is_visible("#pfRecord")
+    page.fill("#pfQty", "200")
+    page.click("#pfRunBtn")
+    assert decision.get_attribute("data-decision") == "IN BUDGET"
+    page.fill("#pfQty", "12.8")
+    page.fill("#pfPrice", "15.625")
+    page.click("#pfRunBtn")
+    assert decision.get_attribute("data-decision") == "IN BUDGET"
+    assert "This proposal: $200.00" in decision.inner_text()
+    page.fill("#pfLimOrdNotional", "100")
+    page.click("#pfRunBtn")
+    assert "cannot be overridden" in decision.inner_text()
+    page.fill("#pfLimOrdNotional", "")
+    page.click("#pfAssistant summary")
+    page.fill("#pfGoal", "cap each holding at 100%, keep $0 cash")
+    page.click("#pfPreview")
+    page.click("#pfApply")
+    assert decision.get_attribute("data-decision") == "IN BUDGET"
+    page.select_option("#pfAgent", "trim")
+    assert not page.input_value("#pfGoal")
+    assert not page.input_value("#pfSymbol")
+    assert page.input_value("#pfLimPosPct") == "100"
+    assert page.is_disabled("#pfRecord")
+    propose("trim", "100")
+    assert decision.get_attribute("data-decision") == "BLOCKED"
+    page.click("#pfSellBtn")
+    page.click("#pfRunBtn")
+    assert decision.get_attribute("data-decision") == "HUMAN REVIEW"
+    assert "$0.00 used of $500.00" in decision.inner_text()
+    page.click("#pfRecord")
+    assert "SECRETXYZ" not in page.inner_text("#pfMonitor")
+    assert "keep $0" not in page.inner_text("#pfMonitor")
+    assert "$100.00 used of $500.00" in page.inner_text("#pfTotals")
+    page.click("#pfNextProposal")
+    page.select_option("#pfAgent", "allocation")
+    assert "$800.00 used" in page.inner_text("#pfPermissions")
+    page.select_option("#pfCurrency", "INR")
+    assert "₹0.00 used" in page.inner_text("#pfPermissions")
+    page.select_option("#pfCurrency", "USD")
+    assert "$800.00 used" in page.inner_text("#pfPermissions")
+    propose("allocation", "200.0001")
+    assert "exceeds remaining" in decision.inner_text()
+    assert "$200.01" in decision.inner_text()
+    page.fill("#pfQty", "200")
+    page.click("#pfRunBtn")
+    page.click("#pfRecord")
+    assert "$1,000.00 used of $1,000.00" in page.inner_text("#pfPermissions")
+    page.click("#pfNextProposal")
+    propose("allocation", "1")
+    assert "$0.00 available" in decision.inner_text()
+    assert decision.get_attribute("data-decision") == "BLOCKED"
+    page.click("#pfClearBtn")
+    assert not page.is_visible("#pfMonitor")
+    assert not page.input_value("#pfAgent")
+    page.select_option("#pfCurrency", "USD")
+    page.select_option("#pfAgent", "allocation")
+    assert "$0.00 used" in page.inner_text("#pfPermissions")
+
+
+def test_server_ai_requires_explicit_send_and_review(
+    governance_page: Any, expected_preflight_requests: list[str]
+) -> None:
+    page = governance_page
+    expected_preflight_requests.extend(["/api/preflight/ai/status", "/api/preflight/ai/draft"])
+    requests = []
+    goal = "Limit every position to 35 percent and retain at least $200 in cash"
+
+    def draft(route: Any) -> None:
+        requests.append(route.request.post_data_json)
+        route.fulfill(json={"maxPositionWeightPct": "35", "minCashReserve": "200", "currency": "USD"})
+
+    def status(route: Any) -> None:
+        assert route.request.method == "GET"
+        assert route.request.post_data is None
+        route.fulfill(json={"enabled": True})
+
+    page.route("**/api/preflight/ai/status", status)
+    page.route("**/api/preflight/ai/draft", draft)
+    assert not page.locator("#pfCheckServerAI").count()
+    assert page.locator("#pfServerAINotice").get_attribute("hidden") is not None
+    page.click("#pfAssistant summary")
+    page.fill("#pfGoal", goal)
+    page.locator("#pfServerAI").wait_for(state="visible")
+    assert page.is_visible("#pfServerAINotice")
+    assert not requests
+    page.fill("#pfGoal", goal + " and execute it")
+    page.click("#pfServerAI")
+    assert page.is_visible("#pfGoalError")
+    assert not requests
+    page.fill("#pfGoal", goal)
+    page.click("#pfServerAI")
+    page.locator("#pfDraft").wait_for(state="visible")
+    assert requests == [{"goal": goal, "currency": "USD"}]
+    assert page.input_value("#pfDraftCash") == "200"
+    assert not page.is_visible("#pfVerdictBox")
+    page.fill("#pfGoal", goal.replace("$200", "$300"))
+    assert not page.is_visible("#pfDraft")
+
+
+def test_on_device_model_setup(governance_page: Any, expected_preflight_requests: list[str]) -> None:
+    page = governance_page
+    expected_preflight_requests.append("/api/preflight/ai/status")
+    page.evaluate("""() => {
+        window.ready = 'downloadable';
+        window.created = window.prompted = window.destroyed = 0;
+        Object.defineProperty(globalThis, 'LanguageModel', {configurable: true, value: {
+            availability: async () => window.ready,
+            create: ({monitor, signal}) => {
+                window.created++;
+                window.setupSignal = signal;
+                if (window.failSetup) return Promise.reject(new DOMException('', 'NotAllowedError'));
+                const session = {
+                    destroy() { window.destroyed++; },
+                    async prompt() { window.prompted++; return '[35,200,"USD"]'; }
+                };
+                if (!monitor) return Promise.resolve(session);
+                window.download = new EventTarget();
+                monitor(window.download);
+                return new Promise(resolve => { window.completeSetup = () => resolve(session); });
+            }
+        }});
+        window.progress = loaded => download.dispatchEvent(Object.assign(new Event('downloadprogress'), {loaded}));
+    }""")
+    page.click("#pfAssistant summary")
+    assert not page.is_visible("#pfSetupAI")
+    assert not page.is_visible("#pfSetupNotice")
+    goal = "Limit every position to 35 percent and retain at least $200 in cash"
+    page.fill("#pfGoal", goal)
+    page.click("#pfAI")
+    page.locator("#pfSetupAI").wait_for(state="visible")
+    assert "several GB" in page.inner_text("#pfSetupNotice")
+    assert page.evaluate("created === 0")
+    page.click("#pfSetupAI")
+    page.evaluate("progress(0.5)")
+    assert "50%" in page.inner_text("#pfSetupStatus")
+    page.click("#pfCancelSetup")
+    assert page.evaluate("setupSignal.aborted && prompted === 0")
+    page.evaluate("progress(1); completeSetup()")
+    page.wait_for_function("destroyed === 1")
+    assert "cancelled" in page.inner_text("#pfSetupStatus")
+    assert not page.is_visible("#pfSetupProgress")
+
+    for availability, message in (("downloading", "already in progress"), ("unavailable", "unavailable")):
+        page.evaluate("(availability) => { window.ready = availability; }", availability)
+        page.click("#pfCheckAI")
+        page.wait_for_function(
+            "(text) => document.querySelector('#pfSetupStatus').textContent.includes(text)", arg=message
+        )
+        assert not page.is_visible("#pfSetupAI")
+        assert page.evaluate("created === 1")
+    page.evaluate("window.ready = 'downloadable'; window.failSetup = true")
+    page.click("#pfAssistant summary")
+    page.click("#pfAssistant summary")
+    page.click("#pfSetupAI")
+    assert "did not allow" in page.inner_text("#pfSetupStatus")
+    page.evaluate("window.failSetup = false")
+    page.click("#pfCheckAI")
+    page.click("#pfSetupAI")
+    page.evaluate("progress(1)")
+    assert page.locator("#pfSetupProgress").get_attribute("value") is None
+    assert "preparing" in page.inner_text("#pfSetupStatus")
+    page.evaluate("window.ready = 'available'; completeSetup()")
+    page.wait_for_function("destroyed === 2")
+    assert page.evaluate("prompted === 0")
+    assert page.input_value("#pfGoal") == goal
+    assert not page.is_visible("#pfDraft")
+    assert not page.is_visible("#pfVerdictBox")
+    page.click("#pfAI")
+    assert page.input_value("#pfDraftCap") == "35"
+    assert page.evaluate("prompted === 1 && created === 4 && destroyed === 3")
+
+
+def test_on_device_goal_drafting(governance_page: Any, expected_preflight_requests: list[str]) -> None:
+    page = governance_page
+    expected_preflight_requests.append("/api/preflight/ai/status")
+    page.select_option("#pfAgent", "research")
+    page.click("#pfAcceptPolicy")
+    page.fill("#pfSymbol", "SECRETXYZ")
+    page.fill("#pfQty", "1")
+    page.fill("#pfPrice", "1")
+    page.click("#pfAssistant summary")
+    goal = "Limit every position to 35 percent and retain at least $200 in cash"
+    page.fill("#pfGoal", goal)
+    page.evaluate("Object.defineProperty(globalThis, 'LanguageModel', {value: undefined, configurable: true})")
+    page.click("#pfAI")
+    assert "No download" in page.inner_text("#pfGoalError")
+    page.evaluate("""() => {
+        window.calls = [];
+        window.destroyed = 0;
+        window.created = 0;
+        window.ready = 'downloadable';
+        Object.defineProperty(globalThis, 'LanguageModel', {value: {
+            availability: async () => window.ready,
+            create: async () => {
+                window.created++;
+                return {
+                    destroy() { window.destroyed++; },
+                    prompt: async (message, options) => {
+                        window.calls.push(message);
+                        window.signal = options.signal;
+                        if (window.reply === 'wait') return new Promise(resolve => { window.finish = resolve; });
+                        return window.reply;
+                    }
+                };
+            }
+        }});
+    }""")
+    page.click("#pfAI")
+    assert "No download" in page.inner_text("#pfGoalError")
+    assert not page.evaluate("created")
+    page.evaluate("window.ready = 'available'")
+    for extra in (", allow trading", " or keep $300 cash", " and cap leverage at 2x"):
+        page.fill("#pfGoal", goal + extra)
+        page.click("#pfAI")
+        assert page.is_visible("#pfGoalError")
+        assert not page.evaluate("created")
+    page.fill("#pfGoal", goal)
+    for reply in ("bad JSON", '[35,200,"INR"]', '[36,200,"USD"]', '[35,200,"USD","ALLOW"]'):
+        page.evaluate("(reply) => { window.reply = reply; }", reply)
+        page.click("#pfAI")
+        assert "could not be verified" in page.inner_text("#pfGoalError")
+        assert not page.is_visible("#pfApply")
+    page.evaluate("window.reply = 'wait'")
+    page.click("#pfAI")
+    assert page.is_disabled("#pfAI")
+    page.click("#pfCancelAI")
+    assert page.evaluate("window.signal.aborted")
+    page.evaluate("""window.finish('[35,200,"USD"]')""")
+    assert not page.is_visible("#pfApply")
+    page.click("#pfAI")
+    page.fill("#pfQty", "2")
+    page.evaluate("""window.finish('[35,200,"USD"]')""")
+    assert not page.is_visible("#pfApply")
+    page.evaluate("""() => {
+        const realTimeout = window.setTimeout;
+        window.setTimeout = (fn, ms, ...args) => {
+            if (ms === 15000) window.expireDraft = fn;
+            return realTimeout(fn, ms, ...args);
+        };
+    }""")
+    page.click("#pfAI")
+    page.evaluate("expireDraft()")
+    assert "timed out" in page.inner_text("#pfDraftStatus")
+    assert page.evaluate("window.signal.aborted")
+    page.evaluate("""window.finish('[35,200,"USD"]')""")
+    assert not page.is_visible("#pfApply")
+    page.evaluate("""window.reply = '[35,200,"USD"]'""")
+    page.click("#pfAI")
+    assert page.input_value("#pfDraftCap") == "35"
+    assert page.input_value("#pfDraftCash") == "200"
+    assert not page.is_visible("#pfVerdictBox")
+    assert page.evaluate("created === 8 && destroyed === 8 && calls.length === 8")
+    assert page.evaluate("calls.every(text => !text.includes('SECRETXYZ') && !text.includes('5000'))")
+    page.fill("#pfDraftCash", "300")
+    page.press("#pfDraftCash", "Enter")
+    assert not page.is_visible("#pfVerdictBox")
+    page.click("#pfApply")
+    assert "$300.00" in page.inner_text("#pfVerdictBox")
+    assert page.get_attribute("#pfAgentResult", "data-decision") == "BLOCKED"
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.evaluate("window.reply = 'wait'")
+    page.click("#pfAI")
+    page.click("#pfClearBtn")
+    page.evaluate("""window.finish('[35,200,"USD"]')""")
+    assert page.evaluate("window.signal.aborted && destroyed === 9")
+    assert not page.input_value("#pfDraftCap")
+    assert not page.is_visible("#pfVerdictBox")
+
+
+@pytest.mark.parametrize("width", [390, 1366])
+def test_preflight_risk_assistant(ui_server: tuple[str, Path], width: int) -> None:
+    """Local rules send no proposal data; only the capability check makes a request."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as pw:
+        if not Path(pw.chromium.executable_path).exists():
+            pytest.skip("Playwright Chromium not installed")
+        browser = pw.chromium.launch()
+        page = browser.new_page(viewport={"width": width, "height": 844}, is_mobile=width < 500)
+        page.set_default_timeout(3000)
+        page.goto(ui_server[0])
+        storage = "JSON.stringify([localStorage, sessionStorage, document.cookie])"
+        initial_storage = page.evaluate(storage)
+        page.evaluate("""() => {
+            window.writes = [];
+            const setItem = Storage.prototype.setItem;
+            Storage.prototype.setItem = function(key, value) {
+                window.writes.push(key);
+                return setItem.call(this, key, value);
+            };
+        }""")
+        requests = []
+        page.on("request", lambda req: requests.append((req.method, req.url, req.post_data)))
+        page.route("**/api/preflight/ai/status", lambda route: route.fulfill(json={"enabled": False}))
+        page.click("#pfPasteToggleBtn")
+        csv = "symbol,quantity,average_price,last_price\nABC,30,900,1000\nXYZ,30,900,1000"
+        page.fill("#pfCsvText", csv)
+        page.select_option("#pfCurrency", "INR")
+        page.fill("#pfCash", "40000")
+        page.fill("#pfSymbol", "ABC")
+        page.fill("#pfQty", "21")
+        page.fill("#pfPrice", "1000")
+        with page.expect_request_finished(lambda req: req.url.endswith("/api/preflight/ai/status")):
+            page.click("#pfAssistant summary")
+        for selector in ("#pfServerAI", "#pfServerAINotice", "#pfSetupAI", "#pfSetupNotice"):
+            assert page.locator(selector).get_attribute("hidden") is not None
+        page.fill("#pfGoal", "cap each holding at 35%, keep ₹20,000 cash")
+        page.press("#pfQty", "Enter")
+        assert page.input_value("#pfDraftCap") == "35"
+        assert page.input_value("#pfDraftCash") == "20000"
+        assert not page.query_selector("#pfVerdictBox")
+        page.fill("#pfGoal", "cap each holding at 37%, keep ₹20,000 cash")
+        assert not page.is_visible("#pfApply")
+        assert not page.input_value("#pfDraftCap")
+        page.press("#pfQty", "Enter")
+        assert page.input_value("#pfDraftCap") == "37"
+        page.fill("#pfDraftCap", "36")
+        page.press("#pfDraftCap", "Enter")
+        assert page.evaluate("document.activeElement.id") == "pfApply"
+        assert not page.query_selector("#pfVerdictBox")
+        page.click("#pfApply")
+        verdict = page.locator("#pfVerdictBox")
+        assert verdict.get_attribute("data-status") == "BREACH"
+        assert "30.00% to 51.00%" in verdict.inner_text()
+        assert "₹40,000.00 to ₹19,000.00" in verdict.inner_text()
+        assert page.locator(".pf-item.breach").count() == 2
+        assert "0 / 5 manual limits" in page.inner_text("#pfLimitsSummaryBadge")
+        page.click("#pfAssistant summary")
+        page.click('[data-pf-action="review-goal"]')
+        assert page.evaluate("document.activeElement.id") == "pfDraftCap"
+        assert page.input_value("#pfDraftCap") == "36"
+        assert page.evaluate(storage) == initial_storage
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.click('[data-pf-action="focus-qty"]')
+        assert page.evaluate("document.activeElement.id") == "pfQty"
+        page.fill("#pfQty", "6")
+        page.click("#pfStaleRerunBtn")
+        assert page.is_visible("#pfStaleBanner")
+        page.press("#pfApply", "Enter")
+        assert verdict.get_attribute("data-status") == "WITHIN_LIMITS"
+        assert not page.input_value("#pfLimPosPct")
+        assert not page.input_value("#pfLimMinCash")
+        page.click("#pfLimitsDetails summary")
+        page.fill("#pfLimPosPct", "25")
+        page.click("#pfApply")
+        assert "conflicts" in page.inner_text("#pfGoalError")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.select_option("#pfCurrency", "USD")
+        assert not page.is_visible("#pfApply")
+        page.click("#pfPreview")
+        assert "USD" in page.inner_text("#pfGoalError")
+        page.fill("#pfGoal", "cap each holding at 35%, keep $100 cash, buy more")
+        page.click("#pfPreview")
+        assert page.is_visible("#pfGoalError")
+        assert not page.is_visible("#pfApply")
+        page.click("#pfDiscard")
+        assert page.input_value("#pfCsvText") == csv
+        assert page.input_value("#pfLimPosPct") == "25"
+        page.click("#pfRunBtn")
+        assert verdict.get_attribute("data-status") == "BREACH"
+        page.fill("#pfGoal", "cap each holding at 35%, keep $100 cash")
+        page.click("#pfPreview")
+        assert page.is_visible("#pfApply")
+        page.click("#pfClearBtn")
+        assert not page.is_visible("#pfApply")
+        assert not page.input_value("#pfCsvText")
+        assert not page.input_value("#pfDraftCash")
+        assert not page.input_value("#pfGoal")
+        assert requests == [("GET", f"{ui_server[0]}/api/preflight/ai/status", None)]
+        assert page.evaluate(storage) == initial_storage
+        assert not page.evaluate("window.writes")
+        browser.close()
+
+
+@pytest.mark.parametrize("width", [390, 1366])
+def test_preflight_rendered_cash_precision(ui_server: tuple[str, Path], width: int) -> None:
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as pw:
+        if not Path(pw.chromium.executable_path).exists():
+            pytest.skip("Playwright Chromium not installed")
+        browser = pw.chromium.launch()
+        page = browser.new_page(viewport={"width": width, "height": 844}, is_mobile=width < 500)
+        page.goto(ui_server[0])
+        page.click("#pfPasteToggleBtn")
+        page.fill("#pfCsvText", "symbol,quantity,average_price,last_price\nABC,30,1,1\nXYZ,30,1,1")
+        page.select_option("#pfCurrency", "USD")
+        page.click("#pfLimitsDetails summary")
+        for field, value in {"pfSymbol": "ABC", "pfQty": "5", "pfPrice": "1", "pfFeeBps": "1"}.items():
+            page.fill(f"#{field}", value)
+        row = page.locator("#pfImpactTable tr").filter(has_text="Available Cash")
+        note = page.locator("#pfVerdictBox .pf-verdict-note")
+
+        for cash, cap, reserve, after, status, explanation in [
+            ("5", "100", "0", "-$0.0005", "BREACH", "by $0.0005"),
+            ("40", "100", "10", "$34.9995", "WITHIN_LIMITS", "Remaining cash after trade: $34.9995."),
+            ("40", "35", "35", "$34.9995", "BREACH", "below your $35.00 reserve"),
+        ]:
+            page.fill("#pfCash", cash)
+            page.fill("#pfLimPosPct", cap)
+            page.fill("#pfLimMinCash", reserve)
+            page.click("#pfRunBtn")
+            for use_goal in (False, True):
+                if use_goal:
+                    page.locator("#pfAssistant").evaluate("(el) => { el.open = true; }")
+                    page.fill("#pfGoal", f"cap each holding at {cap}%, keep ${reserve} cash")
+                    page.click("#pfPreview")
+                    page.click("#pfApply")
+                assert page.locator("#pfVerdictBox").get_attribute("data-status") == status
+                assert row.locator("td").all_inner_texts() == ["Available Cash", f"${cash}.00", after, "-$5.0005"]
+                assert f"to {after}" in note.inner_text()
+                assert explanation in page.inner_text("#pfResultBody")
+            page.click("#pfDiscard")
+        browser.close()
+
+
+@pytest.mark.parametrize("width", [390, 1366])
+def test_preflight_risk_assistant_small_fee_and_invalid_optional_numbers(
+    ui_server: tuple[str, Path], width: int
+) -> None:
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as pw:
+        if not Path(pw.chromium.executable_path).exists():
+            pytest.skip("Playwright Chromium not installed")
+        browser = pw.chromium.launch()
+        page = browser.new_page(viewport={"width": width, "height": 844}, is_mobile=width < 500)
+        page.set_default_timeout(3000)
+        page.goto(ui_server[0])
+        page.click("#pfPasteToggleBtn")
+        page.fill("#pfCsvText", "symbol,quantity,average_price,last_price\nABC,30,1,1\nXYZ,30,1,1")
+        page.select_option("#pfCurrency", "USD")
+        for field, value in {"pfCash": "40", "pfSymbol": "ABC", "pfQty": "5", "pfPrice": "1"}.items():
+            page.fill(f"#{field}", value)
+        page.click("#pfLimitsDetails summary")
+        page.fill("#pfFeeBps", "1")
+        page.click("#pfAssistant summary")
+        page.fill("#pfGoal", "cap each holding at 35%, keep $35 cash")
+        page.click("#pfPreview")
+        page.click("#pfApply")
+        note = page.locator("#pfVerdictBox .pf-verdict-note")
+        assert page.locator(".pf-item.breach").count() == 2
+        for field in ("pfLimOrdPct", "pfLimOrdNotional", "pfLimGrossPct", "pfFeeBps", "pfLimPosPct", "pfLimMinCash"):
+            control = page.locator(f"#{field}")
+            control.fill("")
+            control.press_sequentially("1e")
+            assert control.evaluate("(el) => el.validity.badInput && el.value === ''")
+            page.click("#pfLimitsDetails summary")
+            page.click("#pfApply")
+            assert control.evaluate("(el) => document.activeElement === el")
+            assert page.is_visible("#pfOptionalError")
+            assert page.is_visible("#pfStaleBanner")
+            control.fill("")
+
+        page.fill("#pfFeeBps", "1")
+        page.click("#pfApply")
+        assert "35.0002% > 35.00%" in note.inner_text()
+        assert "$34.9995 < $35.00" in note.inner_text()
+        assert "$0.0005" in note.inner_text()
+        assert "Est. fee: $0.0005" in page.inner_text(".pf-order-strip")
+        assert "35.0002%" in page.inner_text("#pfConcentrationTable .pf-row-breach")
+        page.fill("#pfFeeBps", "0.001")
+        page.click("#pfApply")
+        assert "35.00000018% > 35.00%" in note.inner_text()
+        assert "$34.99999950 < $35.00" in note.inner_text()
+        page.fill("#pfFeeBps", "")
+        page.click("#pfApply")
+        assert page.locator("#pfVerdictBox").get_attribute("data-status") == "WITHIN_LIMITS"
+        assert "no fees/slippage were deducted" in note.inner_text()
+        assert "No fee/slippage estimate entered" in page.inner_text("#pfResultBody")
+        page.fill("#pfFeeBps", "0")
+        page.click("#pfApply")
+        assert "no fees/slippage were deducted" in note.inner_text()
+        assert "Fees/slippage set to 0 bps" in page.inner_text("#pfResultBody")
+        page.click("#pfDiscard")
+        page.fill("#pfFeeBps", "")
+        page.locator("#pfFeeBps").press_sequentially("1e")
+        page.click("#pfLimitsDetails summary")
+        page.press("#pfQty", "Enter")
+        assert page.evaluate("document.activeElement.id") == "pfFeeBps"
+        assert page.is_visible("#pfOptionalError")
+        page.fill("#pfFeeBps", "")
+        page.press("#pfQty", "Enter")
+        assert page.locator("#pfVerdictBox").get_attribute("data-status") == "NO_LIMITS_SET"
+        assert not page.is_visible("#pfOptionalError")
+        browser.close()
+
+
 def test_preflight_single_position_cap_evaluates_all_remaining_holdings() -> None:
     """Regression suite for portfolio-wide Max Single-Position Weight evaluation."""
     import shutil
@@ -829,6 +1520,18 @@ def test_preflight_single_position_cap_evaluates_all_remaining_holdings() -> Non
     script = f"""
 const assert = require("assert");
 const pf = require({json.dumps(str(preflight_path))});
+
+assert.deepStrictEqual(pf.parseRiskGoal("keep at least USD 1,234.50 cash and cap each holding at 12.5%", "USD"),
+  {{maxPositionWeightPct: 12.5, minCashReserve: 1234.5}});
+assert.strictEqual(pf.parseRiskGoal("cap each holding at 100%; keep INR 1,20,000 cash", "INR").minCashReserve, 120000);
+for (const goal of [
+  "cap each holding at 10%", "cap each holding at 10%, cap each holding at 20%",
+  "cap each holding at 20%, keep INR 10 cash or keep INR 20 cash",
+  "cap each holding at 0%, keep INR 10 cash", "cap each holding at 101%, keep INR 10 cash",
+  "cap each holding at 10%, keep INR 1,23 cash", "cap each holding at 10%, keep USD 20 cash",
+  "cap each holding at 10%, keep 10 cash", "do not cap each holding at 35%, keep INR 10 cash",
+  "cap each holding at 10%, keep INR 10 cash" + " ".repeat(160)
+]) assert.ok(pf.parseRiskGoal(goal, "INR").error, goal);
 
 const usdCsv = "symbol,quantity,average_price,last_price\\r\\nAAPL,0.125,200.4,210.8\\r\\nMSFT,1.5,400.2,410.6\\r\\n";
 const inrCsv = "symbol,quantity,average_price,last_price\\r\\nM&M,3,1500.25,1600.5\\r\\nRELIANCE,2,2500,2400\\r\\n";
@@ -941,6 +1644,30 @@ assert.strictEqual(rFeePush.status, "BREACH");
 const feeBreach = rFeePush.breaches.find((b) => b.symbol === "MSFT");
 assert.ok(feeBreach && feeBreach.classification === "NEW_BREACH");
 assert.ok(feeBreach.reason.includes("non-traded holding MSFT"));
+
+const cashFixture = {{
+  currency: "USD",
+  csvText: "symbol,quantity,average_price,last_price\\nABC,30,1,1\\nXYZ,30,1,1",
+  feeBps: "1",
+  trade: {{ side: "BUY", symbol: "ABC", quantity: "5", price: "1" }},
+}};
+const cashShort = pf.evaluatePreflight({{
+  ...cashFixture, availableCash: "5", limits: {{ maxPositionWeightPct: "100", minCashReserve: "0" }},
+}});
+const cashEnough = pf.evaluatePreflight({{
+  ...cashFixture, availableCash: "40", limits: {{ maxPositionWeightPct: "35", minCashReserve: "35" }},
+}});
+for (const [result, expectedCash] of [[cashShort, -0.0005], [cashEnough, 34.9995]]) {{
+  assert.strictEqual(result.status, "BREACH");
+  assert.strictEqual(result.metrics.orderNotional, 5);
+  assert.strictEqual(result.metrics.estimatedFee, 0.0005);
+  assert.ok(Math.abs(result.metrics.cashAfter - expectedCash) < 1e-12);
+}}
+const shortfall = cashShort.breaches.find((b) => b.code === "INSUFFICIENT_CASH");
+assert.match(shortfall.reason, /\\(\\$5\\.0005\\) exceeds available cash \\(\\$5\\.00(?:00)?\\) by \\$0\\.0005\\./);
+assert.deepStrictEqual(cashEnough.breaches.map((b) => b.code), ["MAX_POSITION_WEIGHT", "MIN_CASH_RESERVE"]);
+assert.strictEqual(cashEnough.checksPassed.find((c) => c.code === "CASH_SUFFICIENT").detail,
+  "Remaining cash after trade: $34.9995.");
 
 // 8. Consistent decimal half-away-from-zero percentage rounding (no 16.00% vs +16.01% or 13.175% -> 13.17%)
 assert.strictEqual(pf.formatPct((3201 / 20000) * 100), "16.01%");

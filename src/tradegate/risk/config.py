@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import tomllib
 from datetime import date, time
 from decimal import Decimal
@@ -22,7 +23,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from tradegate.alerts import validate_webhook_url
-from tradegate.core.models import Market, TradingMode
+from tradegate.core.models import Market, Side, TradingMode
 
 ZERO = Decimal("0")
 ONE = Decimal("1")
@@ -301,6 +302,20 @@ class PathsConfig(_Model):
     verify_audit_on_start: bool = True
 
 
+class AgentRoleConfig(_Model):
+    allowed_sides: tuple[Side, ...] = ()
+    max_session_notional: Decimal = Field(ge=0, allow_inf_nan=False)
+    max_order_notional: Decimal | None = Field(default=None, gt=0, allow_inf_nan=False)
+    human_review_notional: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
+    allowed_symbols: tuple[str, ...] | None = None
+    blocked_symbols: tuple[str, ...] = ()
+
+    @field_validator("allowed_symbols", "blocked_symbols")
+    @classmethod
+    def _normalize_symbols(cls, value: tuple[str, ...] | None) -> tuple[str, ...] | None:
+        return RestrictedSymbols._normalise(value)
+
+
 class RiskConfig(_Model):
     version: int = 1
     allowed_modes: tuple[TradingMode, ...] = (TradingMode.BACKTEST, TradingMode.PAPER, TradingMode.SANDBOX)
@@ -313,6 +328,14 @@ class RiskConfig(_Model):
     strategies: StrategyAllocation = StrategyAllocation()
     portfolio: PortfolioControls = PortfolioControls()
     paths: PathsConfig = PathsConfig()
+    agents: dict[str, AgentRoleConfig] = Field(default_factory=dict)
+
+    @field_validator("agents")
+    @classmethod
+    def _valid_agent_ids(cls, value: dict[str, AgentRoleConfig]) -> dict[str, AgentRoleConfig]:
+        if any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", key) for key in value):
+            raise ValueError("agent IDs must be 1-64 letters, digits, dots, underscores or hyphens")
+        return value
 
     @field_validator("version")
     @classmethod
@@ -329,7 +352,8 @@ class RiskConfig(_Model):
         return value
 
     def fingerprint(self) -> str:
-        payload = json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+        data = self.model_dump(mode="json", exclude={"agents"} if not self.agents else None)
+        payload = json.dumps(data, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
@@ -339,11 +363,23 @@ def _parse_text(text: str, suffix: str) -> dict[str, Any]:
             import yaml
         except ImportError as exc:
             raise ConfigError("PyYAML is required for YAML configs; install tradegate[yaml] or use TOML/JSON") from exc
-        data = yaml.safe_load(text)
+
+        class DecimalLoader(yaml.SafeLoader):
+            pass
+
+        def exact_float(loader: yaml.SafeLoader, node: yaml.ScalarNode) -> Decimal:
+            raw = loader.construct_scalar(node).replace("_", "").lower()
+            non_finite = {".inf": "Infinity", "+.inf": "Infinity", "-.inf": "-Infinity", ".nan": "NaN"}
+            if ":" in raw:
+                raise ConfigError("YAML base-60 floats are unsupported; use a plain decimal")
+            return Decimal(non_finite.get(raw, raw))
+
+        DecimalLoader.add_constructor("tag:yaml.org,2002:float", exact_float)
+        data = yaml.load(text, Loader=DecimalLoader)  # noqa: S506 - SafeLoader with exact decimal scalar parsing
     elif suffix == ".toml":
-        data = tomllib.loads(text)
+        data = tomllib.loads(text, parse_float=Decimal)
     elif suffix == ".json":
-        data = json.loads(text)
+        data = json.loads(text, parse_float=Decimal)
     else:
         raise ConfigError(f"unsupported config extension {suffix!r}; use .toml, .json, .yaml, or .yml")
     if data is None:

@@ -106,6 +106,12 @@ def create_mcp_server(gateway: TradeGateway) -> Any:
     """Create an MCP server (``MCPServer`` on mcp>=2, ``FastMCP`` on mcp 1.x) exposing TradeGate tools."""
     server_cls = _load_mcp_server_class()
     mcp = server_cls("tradegate")
+    bound_agent = os.environ.get("TRADEGATE_AGENT_ID")
+
+    def resolve_agent(requested: str | None) -> str | None:
+        if bound_agent is not None and requested not in (None, bound_agent):
+            raise ValueError("This MCP server is bound to a different agent")
+        return bound_agent if bound_agent is not None else requested
 
     @mcp.tool()
     def check_order(
@@ -120,6 +126,7 @@ def create_mcp_server(gateway: TradeGateway) -> Any:
         market: str = "US",
         fractionable: bool = False,
         tag: str | None = None,
+        agent_id: str | None = None,
     ) -> dict[str, Any]:
         """Dry-run pre-trade risk check returning approval, adjusted quantity, reasons, warnings, and audit hash."""
         return gateway.check_order(
@@ -134,6 +141,7 @@ def create_mcp_server(gateway: TradeGateway) -> Any:
             market=Market(market.strip().upper()),
             fractionable=fractionable,
             tag=tag,
+            agent_id=resolve_agent(agent_id),
         )
 
     @mcp.tool()
@@ -149,6 +157,7 @@ def create_mcp_server(gateway: TradeGateway) -> Any:
         market: str = "US",
         fractionable: bool = False,
         tag: str | None = None,
+        agent_id: str | None = None,
     ) -> dict[str, Any]:
         """Submit an idempotent order through the risk firewall to the configured paper broker."""
         return gateway.submit_guarded_order(
@@ -163,7 +172,14 @@ def create_mcp_server(gateway: TradeGateway) -> Any:
             market=Market(market.strip().upper()),
             fractionable=fractionable,
             tag=tag,
+            agent_id=resolve_agent(agent_id),
         )
+
+    @mcp.tool()
+    def get_agent_status(agent_id: str) -> dict[str, Any]:
+        """Return the configured agent's permissions, persisted usage and recent decision summaries."""
+        resolve_agent(agent_id)
+        return gateway.get_agent_status(agent_id)
 
     @mcp.tool()
     def get_portfolio_risk() -> dict[str, Any]:

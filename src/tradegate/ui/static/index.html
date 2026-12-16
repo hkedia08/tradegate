@@ -41,7 +41,7 @@
         <span class="brand-name">TRADEGATE</span>
         <span class="brand-sub">EXECUTION FIREWALL</span>
       </div>
-      <span class="mode-chip" id="topModeChip" title="100% in-browser read-only preflight — no uploads, no storage, no broker access">
+      <span class="mode-chip" id="topModeChip" title="Holdings and orders stay in the browser. Optional server AI sends only the goal and currency when you choose it. No broker access.">
         <span class="status-dot dot-green" id="brandDot" style="width:7px;height:7px;"></span>
         <span id="topModeLabel">In-Browser · Read-Only</span>
       </span>
@@ -76,7 +76,7 @@
       <div class="pf-intro-copy">
         <h1 class="pf-title">Check a trade before you place it</h1>
         <p class="pf-subtitle">
-          Private in-browser check — zero upload or storage. <strong>Informational only</strong>; no orders are sent or enforced.
+          Holdings and orders stay in your browser. The separate opt-in server AI draft, when configured, sends only your entered goal and currency. <strong>Informational only</strong>; no orders are sent or enforced.
         </p>
       </div>
       <div class="pf-intro-actions">
@@ -87,7 +87,7 @@
     <div class="pf-grid">
       <!-- LEFT: COMPACT UNIFIED PREFLIGHT FORM -->
       <div class="pf-col">
-        <form id="pfForm" class="card pf-form-card" novalidate>
+        <form id="pfForm" class="card pf-form-card" autocomplete="off" novalidate>
           <!-- SECTION 1: HOLDINGS CSV -->
           <div class="pf-section">
             <div class="pf-section-hdr">
@@ -145,6 +145,21 @@
               <span class="pf-step-title"><span class="pf-step-num">2</span> Proposed Trade</span>
               <span class="pf-meta-muted">Long-only cash equity</span>
             </div>
+            <div class="field">
+              <label for="pfAgent">Proposal source · Read-only simulation</label>
+              <select id="pfAgent">
+                <option value="">Manual · No agent budget</option>
+                <option value="research">Research · No proposals</option>
+                <option value="allocation">Allocation · Capped buy/sell</option>
+                <option value="trim">Trim · Capped sell only</option>
+              </select>
+            </div>
+            <div class="pf-stack" id="pfPolicy" hidden>
+              <p class="pf-diag" id="pfPermissions" aria-live="polite"></p>
+              <p class="pf-details-note">Example profiles, not broker permissions. Each recorded proposal uses gross notional rounded up to cents, excluding fees. Buys and sells both count. No simulated fills or portfolio updates. Switching agents clears proposal and goal fields; Step 3 limits stay.</p>
+              <button type="button" class="btn-sm" id="pfAcceptPolicy">Apply profile to this proposal</button>
+            </div>
+            <button type="button" class="btn-sm" id="pfNextProposal" hidden>Start next proposal</button>
 
             <div class="form-row">
               <div class="field">
@@ -176,6 +191,53 @@
             </div>
           </div>
 
+          <details class="pf-details" id="pfAssistant">
+            <summary class="pf-details-summary">
+              <span class="pf-details-title">Risk assistant · Local rules or on-device AI</span>
+              <span class="pf-chevron" aria-hidden="true">▾</span>
+            </summary>
+            <div class="pf-details-body">
+              <div class="field">
+                <label for="pfGoal">Holding cap and cash goal</label>
+                <textarea id="pfGoal" class="pf-textarea" rows="2" spellcheck="false" autocorrect="off" aria-describedby="pfGoalHelp"></textarea>
+              </div>
+              <p class="pf-details-note" id="pfGoalHelp">Try “cap each holding at 35%, keep ₹20,000 cash” (use $ for USD).</p>
+              <p class="pf-details-note">AI drafts limits for your review; it never runs the check.</p>
+              <p class="pf-details-note" id="pfSetupNotice" hidden>Your browser may download and store several GB. Setup sends no goal; use Preview limits to skip it.</p>
+              <div class="pf-recovery-row" id="pfSetupActions" hidden>
+                <button type="button" class="btn-sm" id="pfSetupAI" aria-describedby="pfSetupNotice" hidden>Set up on-device AI</button>
+                <button type="button" class="btn-sm" id="pfCancelSetup" hidden>Cancel setup</button>
+                <button type="button" class="btn-sm" id="pfCheckAI" hidden>Check AI availability</button>
+              </div>
+              <progress id="pfSetupProgress" max="1" aria-label="On-device model download progress" hidden></progress>
+              <div class="pf-details-note" id="pfSetupStatus" role="status"></div>
+              <div class="pf-recovery-row">
+                <button type="button" class="btn-sm" id="pfPreview">Preview limits</button>
+                <button type="button" class="btn-sm" id="pfAI">Draft with on-device AI</button>
+                <button type="button" class="btn-sm" id="pfCancelAI" hidden>Cancel draft</button>
+                <button type="button" class="btn-sm" id="pfServerAI" aria-describedby="pfServerAINotice" hidden>Send goal and draft with server AI</button>
+                <button type="button" class="btn-sm" id="pfDiscard">Clear goal</button>
+              </div>
+              <p class="pf-details-note" id="pfServerAINotice" hidden>Server AI sends only your goal and currency to TradeGate and its model provider.</p>
+              <div class="pf-details-note" id="pfDraftStatus" role="status"></div>
+              <div id="pfGoalError" class="pf-diag err" role="alert" hidden></div>
+              <div id="pfDraft" class="pf-stack" hidden>
+                <p class="pf-details-note">Review or edit these limits. Step 3 limits also apply. Nothing is saved.</p>
+                <div class="pf-limits-grid">
+                  <div class="field">
+                    <label for="pfDraftCap">Max per holding (% of equity)</label>
+                    <input id="pfDraftCap" type="number" required min="0.01" max="100" step="0.01">
+                  </div>
+                  <div class="field">
+                    <label for="pfDraftCash">Min cash (<span id="pfDraftUnit"></span>)</label>
+                    <input id="pfDraftCash" type="number" required min="0" max="9999999999999.99" step="0.01">
+                  </div>
+                </div>
+                <button type="button" class="pf-primary-btn" id="pfApply">Apply to this check only &amp; run</button>
+              </div>
+            </div>
+          </details>
+
           <!-- SECTION 3: PROGRESSIVE DISCLOSURE FOR OPTIONAL LIMITS & SNAPSHOT DETAILS -->
           <details class="pf-details" id="pfLimitsDetails">
             <summary class="pf-details-summary">
@@ -183,10 +245,11 @@
                 <span class="pf-step-num pf-step-opt">3</span>
                 <span class="pf-details-title">Optional Limits &amp; Details</span>
               </span>
-              <span class="pf-limits-badge mono" id="pfLimitsSummaryBadge">0 / 5 active</span>
+              <span class="pf-limits-badge mono" id="pfLimitsSummaryBadge">0 / 5 manual limits</span>
             </summary>
             <div class="pf-details-body">
               <p class="pf-details-note">Blank limits remain unchecked — TradeGate never invents default caps, fees, or timestamps.</p>
+              <div id="pfOptionalError" class="pf-diag err" role="alert" hidden></div>
               <div class="pf-limits-grid">
                 <div class="field">
                   <label for="pfLimPosPct">Max Single-Position (%)</label>
@@ -270,6 +333,12 @@
             </div>
           </div>
         </div>
+        <section class="card pf-section" id="pfMonitor" aria-label="Agent review history" hidden>
+          <h2 class="pf-section-title">Agent reviews · This page only</h2>
+          <p class="pf-details-note">Last 20 recorded decisions. Totals include all recorded proposals. Reload or Clear All resets history and budgets. No orders, goals or holdings are logged.</p>
+          <div id="pfTotals" class="pf-details-note"></div>
+          <ol id="pfHistory" class="pf-details-note" aria-live="polite"></ol>
+        </section>
       </div>
     </div>
   </section>

@@ -22,6 +22,7 @@ from pydantic import AnyHttpUrl, TypeAdapter, ValidationError
 
 from tradegate.risk.kill_switch import KillSwitchError
 
+from .ai import DraftError, GoalDrafter
 from .metrics import MetricsCollector
 from .policy import build_mcp_config_payload
 from .sandbox import (
@@ -169,6 +170,7 @@ class TradeGateUIServer(ThreadingHTTPServer):
     def __init__(self, server_address: tuple[str, int], *, provider: SessionProvider) -> None:
         self.provider = provider
         self.metrics = MetricsCollector()
+        self.goal_drafter = GoalDrafter()
         self.csp_policy, self.x_frame_options = _build_frame_headers()
         base_url = _public_base_url()
         self.index_html = _render_index(base_url)
@@ -311,6 +313,9 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = urlparse(self.path).path
+        if path == "/api/preflight/ai/status":
+            self._send_json(HTTPStatus.OK, {"enabled": self.server.goal_drafter.enabled})
+            return
         if path == "/healthz":
             self._send_json(HTTPStatus.OK, self._health_payload())
             return
@@ -363,6 +368,9 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
+        if path == "/api/preflight/ai/draft":
+            self._draft_goal()
+            return
         cookie: str | None = None
         try:
             payload = self._read_json_body()
@@ -401,6 +409,26 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
                 {"error": f"{type(exc).__name__}: {exc}"},
                 set_cookie=cookie,
             )
+
+    def _draft_goal(self) -> None:
+        self.close_connection = True
+        try:
+            if self.headers.get("Sec-Fetch-Site") == "cross-site":
+                raise DraftError(HTTPStatus.FORBIDDEN, "Cross-site drafting is not allowed.")
+            if self.headers.get_content_type() != "application/json":
+                raise DraftError(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Expected application/json.")
+            if not 0 < int(self.headers.get("Content-Length", "0")) <= 2048:
+                raise DraftError(HTTPStatus.BAD_REQUEST, "Invalid drafting request size.")
+            self.connection.settimeout(5)
+            result = self.server.goal_drafter.draft(str(self.client_address[0]), self._read_json_body())
+        except DraftError as exc:
+            self._send_json(exc.status, {"error": str(exc)})
+        except (ValueError, RecursionError):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid drafting request."})
+        except TimeoutError:
+            self._send_json(HTTPStatus.REQUEST_TIMEOUT, {"error": "Drafting request body timed out."})
+        else:
+            self._send_json(HTTPStatus.OK, result)
 
 
 def create_ui_server(

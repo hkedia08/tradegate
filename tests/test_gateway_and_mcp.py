@@ -8,19 +8,33 @@ from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
+from pydantic import ValidationError
+
+from tradegate.alerts import format_hitl_payload
 from tradegate.brokers.local_paper import LocalPaperBroker
 from tradegate.core.models import Market, TradingMode
 from tradegate.gateway import TradeGateway
 from tradegate.mcp_server import create_mcp_server
-from tradegate.risk.config import FeeConfig, Limits, MarketConfig, PathsConfig, PortfolioControls, RiskConfig
+from tradegate.risk.config import (
+    AgentRoleConfig,
+    FeeConfig,
+    Limits,
+    MarketConfig,
+    PathsConfig,
+    PortfolioControls,
+    RiskConfig,
+    load_config,
+)
 from tradegate.risk.engine import DefaultRiskEngine
 
 SESSION_TIME = datetime(2026, 6, 16, 14, 30, tzinfo=UTC)
 
 
-def _make_gateway(tmp_path: Path) -> TradeGateway:
+def _make_gateway(tmp_path: Path, agents: dict[str, AgentRoleConfig] | None = None) -> TradeGateway:
     cfg = RiskConfig(
         allowed_modes=(TradingMode.PAPER,),
+        agents=agents or {},
         require_calendar_in=(TradingMode.PAPER,),
         require_durable_paths_in=(TradingMode.PAPER,),
         limits=Limits(max_position_weight=Decimal("0.20"), max_order_pct_equity=Decimal("0.20"), allow_downsize=True),
@@ -79,6 +93,7 @@ def test_mcp_server_registers_and_executes_all_tools(tmp_path: Path) -> None:
             "check_order",
             "submit_guarded_order",
             "get_portfolio_risk",
+            "get_agent_status",
             "verify_audit_chain",
             "trip_kill_switch",
             "release_kill_switch",
@@ -152,10 +167,203 @@ def test_mcp_server_registers_and_executes_all_tools(tmp_path: Path) -> None:
         assert verified["problems"] == []
 
 
-def test_gateway_handles_broker_rejection_and_ambiguous_failure(tmp_path: Path) -> None:
-    from tradegate.brokers.errors import OrderRejectedError
+def test_agent_policy_rejects_bad_config() -> None:
+    for fields in (
+        {"max_session_notional": "-1"},
+        {"max_session_notional": "NaN"},
+        {"max_order_notional": "0"},
+        {"human_review_notional": "-1"},
+        {"allowed_sides": ["SHORT"]},
+        {"blocked_symbols": [" "]},
+        {"max_oder_notional": "50"},
+    ):
+        with pytest.raises(ValidationError):
+            AgentRoleConfig.model_validate({"max_session_notional": "100", **fields})
 
-    with _make_gateway(tmp_path) as gw:
+
+@pytest.mark.parametrize(
+    ("suffix", "document"),
+    [
+        ("yaml", "agents:\n  allocation:\n    allowed_sides: [BUY]\n    max_session_notional: {cap}\n"),
+        ("json", '{{"agents":{{"allocation":{{"allowed_sides":["BUY"],"max_session_notional":{cap}}}}}}}'),
+        ("toml", '[agents.allocation]\nallowed_sides = ["BUY"]\nmax_session_notional = {cap}\n'),
+    ],
+)
+def test_policy_file_preserves_agent_decimal_budget(tmp_path: Path, suffix: str, document: str) -> None:
+    cap = "399.99999999999999999"
+    policy_path = tmp_path / f"policy.{suffix}"
+    policy_path.write_text(document.format(cap=cap), encoding="utf-8")
+    config = load_config(policy_path)
+    assert config.agents["allocation"].max_session_notional == Decimal(cap)
+    with _make_gateway(tmp_path, config.agents) as gw:
+        result = gw.submit_guarded_order(
+            agent_id="allocation",
+            client_order_id="cap",
+            symbol="AAPL",
+            side="BUY",
+            quantity="2",
+            order_type="LIMIT",
+            limit_price="200",
+        )
+        assert not result["submitted"]
+        assert "session budget exceeded" in result["reasons"][0]
+
+
+def test_agent_hitl_webhook_uses_buffered_account_notional(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tradegate.core.models import Side
+
+    messages = []
+
+    class FakeNotifier:
+        def notify_hitl_approval(self, **kwargs):
+            messages.append(format_hitl_payload("https://example.test/approval", **kwargs))
+
+    profile = AgentRoleConfig(
+        allowed_sides=(Side.BUY,), max_session_notional=Decimal("1000"), human_review_notional=Decimal("405")
+    )
+    with _make_gateway(tmp_path, {"allocation": profile}) as gw:
+        monkeypatch.setattr(gw, "_alerts", FakeNotifier())
+        assert gw.engine.config.limits.soft_notional_limit is None
+        outcome = gw.submit_guarded_order(
+            agent_id="allocation", client_order_id="review-alert", symbol="AAPL", side="BUY", quantity="2"
+        )
+        assert outcome["requires_human_approval"] and not outcome["submitted"]
+        assert len(messages) == 1
+        message = messages[0]
+        fields = message["details"]
+        assert (Decimal(fields["notional"]), fields["currency"]) == (Decimal("408"), "USD")
+        assert fields["threshold"] == "405"
+        assert fields["agent_id"] == "allocation"
+        assert fields["comparator"] == ">="
+        assert fields["policy_field"] == "human_review_notional"
+        assert "soft_notional_limit" not in fields and "n/a" not in message["text"]
+        verified = gw.verify_audit_chain()
+        assert verified["ok"]
+
+
+def test_agent_governance_persists_approval_budget_and_binds_hitl(tmp_path: Path) -> None:
+    from tradegate.core.models import Side
+
+    allocation = AgentRoleConfig(
+        allowed_sides=(Side.BUY,),
+        allowed_symbols=(" us:aapl ", "MSFT"),
+        blocked_symbols=("MSFT",),
+        max_session_notional=Decimal("700"),
+        max_order_notional=Decimal("500"),
+        human_review_notional=Decimal("400"),
+    )
+    agents = {
+        "research": AgentRoleConfig(max_session_notional=Decimal(0)),
+        "allocation": allocation,
+        "other": allocation,
+    }
+    proposal = {
+        "client_order_id": "managed-1",
+        "symbol": "AAPL",
+        "side": "BUY",
+        "quantity": "2",
+        "order_type": "LIMIT",
+        "limit_price": "200",
+    }
+    with _make_gateway(tmp_path, agents) as gw:
+        assert not gw.check_order(**proposal)["approved"]
+        assert not gw.check_order(**proposal, agent_id="unknown")["approved"]
+        assert "side" in gw.check_order(**proposal, agent_id="research")["reasons"][0]
+        assert "symbol" in gw.check_order(**(proposal | {"symbol": "MSFT"}), agent_id="allocation")["reasons"][0]
+        assert "maximum order" in gw.check_order(**(proposal | {"quantity": "3"}), agent_id="allocation")["reasons"][0]
+        pending = gw.check_order(**proposal, agent_id="allocation")
+        assert pending["requires_human_approval"]
+        assert gw.get_agent_status("allocation")["used"] == "0"
+        with pytest.raises(ValueError, match="use broker marks"):
+            gw.submit_guarded_order(**proposal, agent_id="allocation", reference_price="1")
+        token = pending["approval_token"]
+        assert gw.approve_hitl(token=token, actor="operator", reason="Reviewed exact proposal")["approved"]
+        gw.trip_kill_switch(reason="operator test halt", actor="operator")
+        halted = gw.submit_guarded_order(**proposal, agent_id="allocation")
+        assert not halted["approved"] and "kill switch active" in halted["reasons"][0]
+        assert gw.get_agent_status("allocation")["used"] == "0"
+        gw.release_kill_switch(reason="operator verified state", actor="operator")
+        assert gw.submit_guarded_order(**proposal, agent_id="other", tag=f"hitl_approved:{token}")[
+            "requires_human_approval"
+        ]
+        assert gw.submit_guarded_order(**(proposal | {"limit_price": "201"}), agent_id="allocation")[
+            "requires_human_approval"
+        ]
+        approved = gw.submit_guarded_order(**proposal, agent_id="allocation")
+        assert approved["submitted"]
+        assert not gw.submit_guarded_order(**proposal, agent_id="allocation")["approved"]
+        assert not gw.submit_guarded_order(**proposal, agent_id="other")["approved"]
+        status = gw.get_agent_status("allocation")
+        assert Decimal(status["used"]) == 400
+        assert Decimal(status["remaining"]) == 300
+        assert gw.get_agent_status("other")["used"] == "0"
+        assert (
+            "session budget"
+            in gw.check_order(
+                **(proposal | {"client_order_id": "another", "quantity": "2", "limit_price": "198"}),
+                agent_id="allocation",
+            )["reasons"][0]
+        )
+        assert any(
+            rec.get("agent_id") == "allocation" and rec.get("agent_notional") for rec in gw.engine.audit.records()
+        )
+        assert gw.verify_audit_chain()["ok"]
+
+    with _make_gateway(tmp_path, agents) as gw:
+        assert Decimal(gw.get_agent_status("allocation")["used"]) == 400
+        assert len(gw.get_agent_status("allocation")["recent_decisions"]) > 0
+        assert not gw.submit_guarded_order(**proposal, agent_id="allocation")["approved"]
+
+
+def test_agent_notional_uses_exact_approved_quantity_and_price(tmp_path: Path) -> None:
+    from tradegate.core.models import Side
+
+    profile = AgentRoleConfig(
+        allowed_sides=(Side.BUY,), max_session_notional=Decimal("1000"), max_order_notional=Decimal("408")
+    )
+    with _make_gateway(tmp_path, {"allocator": profile}) as gw:
+        order = {
+            "agent_id": "allocator",
+            "client_order_id": "exact",
+            "symbol": "AAPL",
+            "side": "BUY",
+            "quantity": "2",
+        }
+        above = gw.check_order(**order, reference_price="200.0000000000000000000000000001")
+        assert not above["approved"]
+        assert "maximum order" in above["reasons"][0]
+        assert gw.check_order(**order, reference_price="200")["approved"]
+        assert gw.get_agent_status("allocator")["used"] == "0"
+
+
+def test_mcp_bound_agent_reads_status_and_rejects_profile_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TRADEGATE_AGENT_ID", "research")
+    with _make_gateway(tmp_path, {"research": AgentRoleConfig(max_session_notional=Decimal(0))}) as gw:
+        mcp = create_mcp_server(gw)
+        status = _call_mcp_tool(mcp, "get_agent_status", {"agent_id": "research"})
+        assert status["permissions"]["allowed_sides"] == []
+        request = {"client_order_id": "bound", "symbol": "AAPL", "side": "BUY", "quantity": "1"}
+        checked = _call_mcp_tool(mcp, "check_order", request)
+        assert not checked["approved"]
+        assert "not permitted" in checked["reasons"][0]
+        with pytest.raises(Exception, match="Error executing tool") as denied:
+            _call_mcp_tool(mcp, "submit_guarded_order", {**request, "agent_id": "other"})
+        assert "bound to a different agent" in str(denied.value.__cause__)
+
+
+@pytest.mark.parametrize("agent_id", [None, "allocation"])
+def test_gateway_handles_broker_rejection_and_ambiguous_failure(tmp_path: Path, agent_id: str | None) -> None:
+    from tradegate.brokers.errors import OrderRejectedError
+    from tradegate.core.models import Side
+
+    agents = (
+        {agent_id: AgentRoleConfig(allowed_sides=(Side.BUY,), max_session_notional=Decimal("10000"))}
+        if agent_id is not None
+        else None
+    )
+    with _make_gateway(tmp_path, agents) as gw:
         # Broker explicitly rejects -> reservation is closed and audited
         orig_submit = gw.broker.submit
 
@@ -168,6 +376,7 @@ def test_gateway_handles_broker_rejection_and_ambiguous_failure(tmp_path: Path) 
             symbol="AAPL",
             side="BUY",
             quantity=10,
+            agent_id=agent_id,
         )
         assert res_rej["approved"] is True
         assert res_rej["submitted"] is False
@@ -185,6 +394,7 @@ def test_gateway_handles_broker_rejection_and_ambiguous_failure(tmp_path: Path) 
             symbol="AAPL",
             side="BUY",
             quantity=11,
+            agent_id=agent_id,
         )
         assert res_amb["approved"] is True
         assert res_amb["submitted"] is False
@@ -193,4 +403,10 @@ def test_gateway_handles_broker_rejection_and_ambiguous_failure(tmp_path: Path) 
         assert rec_amb.open is True
 
         gw.broker.submit = orig_submit  # type: ignore[method-assign]
+        outcomes = [
+            record.get("agent_id")
+            for record in gw.engine.audit.records()
+            if record["event"] in {"order_closed", "broker_submission_ambiguous"}
+        ]
+        assert outcomes == [agent_id, agent_id]
         assert gw.verify_audit_chain()["ok"] is True

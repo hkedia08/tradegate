@@ -76,6 +76,7 @@ class TradeGateway:
         fractionable: bool = False,
         tag: str | None = None,
         created_at: datetime | None = None,
+        agent_id: str | None = None,
     ) -> Order:
         resolved_market = market if isinstance(market, Market) else Market(market.strip().upper())
         resolved_side = side if isinstance(side, Side) else Side(side.strip().upper())
@@ -103,6 +104,7 @@ class TradeGateway:
             created_at=created_at or self._clock(),
             mode=self.broker.mode,
             tag=tag,
+            agent_id=agent_id,
         )
 
     def _collect_prices(
@@ -142,6 +144,7 @@ class TradeGateway:
         market: str | Market = Market.US,
         fractionable: bool = False,
         tag: str | None = None,
+        agent_id: str | None = None,
     ) -> dict[str, Any]:
         """Dry-run pre-trade evaluation with zero state reservation, logged to audit.jsonl."""
         with self._lock:
@@ -156,6 +159,7 @@ class TradeGateway:
                 market=market,
                 fractionable=fractionable,
                 tag=tag,
+                agent_id=agent_id,
             )
             account = self.broker.get_account()
             merged_prices = self._collect_prices(account, order.instrument, reference_price, prices)
@@ -191,8 +195,11 @@ class TradeGateway:
         market: str | Market = Market.US,
         fractionable: bool = False,
         tag: str | None = None,
+        agent_id: str | None = None,
     ) -> dict[str, Any]:
         """Evaluate risk under lock, record reservation, forward to broker, and reconcile fill/rejection."""
+        if agent_id is not None and (reference_price is not None or prices is not None):
+            raise ValueError("Agent submissions use broker marks; reference_price and prices are dry-run only")
         with self._lock:
             order = self.build_order(
                 client_order_id=client_order_id,
@@ -205,6 +212,7 @@ class TradeGateway:
                 market=market,
                 fractionable=fractionable,
                 tag=tag,
+                agent_id=agent_id,
             )
             account = self.broker.get_account()
             merged_prices = self._collect_prices(account, order.instrument, reference_price, prices)
@@ -215,23 +223,16 @@ class TradeGateway:
                     hitl_url = self.engine.config.limits.hitl_webhook_url
                     if hitl_url and (hitl_notifier is None or hitl_notifier.webhook_url != hitl_url):
                         hitl_notifier = WebhookAlertNotifier(hitl_url)
-                    if hitl_notifier is not None:
-                        ref_p = merged_prices.get(
-                            f"{order.instrument.market.value}:{order.instrument.symbol}",
-                            merged_prices.get(order.instrument.symbol, order.limit_price or Decimal("0")),
-                        )
+                    if hitl_notifier is not None and decision.human_review is not None:
                         eff_qty = (
                             decision.adjusted_quantity if decision.adjusted_quantity is not None else order.quantity
                         )
-                        est_notional = ref_p * Decimal(str(eff_qty))
-                        soft_cap = self.engine.config.limits.soft_notional_limit
                         hitl_notifier.notify_hitl_approval(
                             client_order_id=order.client_order_id,
                             symbol=order.instrument.symbol,
                             side=order.side.value,
                             quantity=quantity_json(eff_qty),
-                            notional=f"{est_notional:.2f}",
-                            soft_limit=f"{soft_cap:.2f}" if soft_cap is not None else "n/a",
+                            review=decision.human_review,
                             approval_token=decision.approval_token or "",
                             audit_hash=decision.audit_hash,
                         )
@@ -291,7 +292,11 @@ class TradeGateway:
                     self.engine.revoke_sell_credit(order.client_order_id)
                 rec = self.engine.audit.append(
                     "broker_submission_ambiguous",
-                    {"client_order_id": order.client_order_id, "error": f"{type(exc).__name__}: {exc}"},
+                    {
+                        "client_order_id": order.client_order_id,
+                        "error": f"{type(exc).__name__}: {exc}",
+                        **({"agent_id": order.agent_id} if order.agent_id is not None else {}),
+                    },
                 )
                 return {
                     "approved": True,
@@ -342,6 +347,9 @@ class TradeGateway:
                 "warnings": list(decision.warnings),
                 "audit_hash": self.engine.audit.last_hash,
             }
+
+    def get_agent_status(self, agent_id: str) -> dict[str, Any]:
+        return self.engine.get_agent_status(agent_id)
 
     def get_portfolio_risk(
         self,

@@ -861,19 +861,15 @@ class MCPProxy:
         hitl_url = self.engine.config.limits.hitl_webhook_url
         if hitl_url and (notifier is None or notifier.webhook_url != hitl_url):
             notifier = WebhookAlertNotifier(hitl_url)
-        if notifier is None:
+        if notifier is None or decision.human_review is None:
             return
         eff_qty = decision.adjusted_quantity if decision.adjusted_quantity is not None else intent.quantity
-        ref_px = intent.reference_price or intent.limit_price or Decimal("0")
-        notional = ref_px * Decimal(str(eff_qty))
-        soft_cap = self.engine.config.limits.soft_notional_limit
         notifier.notify_hitl_approval(
             client_order_id=coid,
             symbol=intent.symbol,
             side=intent.side.value,
             quantity=quantity_json(eff_qty),
-            notional=f"{notional:.2f}",
-            soft_limit=f"{soft_cap:.2f}" if soft_cap is not None else "n/a",
+            review=decision.human_review,
             approval_token=decision.approval_token or "",
             audit_hash=decision.audit_hash,
             broker_profile=self.profile.name,

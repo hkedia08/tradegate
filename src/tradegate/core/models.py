@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from enum import Enum
+from typing import Literal
 
 from .quantity import DEFAULT_QTY_STEP, Quantity, as_quantity
 
@@ -74,6 +75,7 @@ class Order:
     created_at: datetime
     mode: TradingMode = TradingMode.PAPER
     tag: str | None = None
+    agent_id: str | None = None
 
     def __post_init__(self) -> None:
         if self.created_at.tzinfo is None or self.created_at.utcoffset() is None:
@@ -120,6 +122,19 @@ class AccountSnapshot:
 
 
 @dataclass(frozen=True)
+class HumanReview:
+    notional: Decimal
+    currency: str
+    threshold: Decimal
+    policy_field: Literal["soft_notional_limit", "human_review_notional"]
+    agent_id: str | None
+
+    @property
+    def comparator(self) -> str:
+        return ">=" if self.policy_field == "human_review_notional" else ">"
+
+
+@dataclass(frozen=True)
 class RiskDecision:
     approved: bool
     order: Order
@@ -129,6 +144,7 @@ class RiskDecision:
     audit_hash: str | None = None
     requires_human_approval: bool = False
     approval_token: str | None = None
+    human_review: HumanReview | None = None
 
 
 @dataclass(frozen=True)

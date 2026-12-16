@@ -109,6 +109,7 @@ class RiskState:
     accounts: dict[str, AccountState] = field(default_factory=dict)
     audit_seq: int = 0
     pending: str | None = None
+    agent_orders: dict[str, tuple[str, str, Decimal]] = field(default_factory=dict)
 
     def account(self, account_id: str) -> AccountState:
         return self.accounts.setdefault(account_id, AccountState())
@@ -119,16 +120,26 @@ class RiskState:
             "audit_seq": self.audit_seq,
             "pending": self.pending,
             "accounts": to_jsonable(self.accounts),
+            "agent_orders": to_jsonable(self.agent_orders),
         }
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> RiskState:
         if data.get("version") != STATE_VERSION:
             raise RiskStateError(f"unsupported risk state version {data.get('version')!r}")
+        agent_orders = {}
+        for key, (agent, currency, amount) in data.get("agent_orders", {}).items():
+            debit = Decimal(amount)
+            if not isinstance(agent, str) or not agent or not isinstance(currency, str) or not currency:
+                raise RiskStateError("invalid agent budget ledger identity")
+            if not debit.is_finite() or debit <= 0:
+                raise RiskStateError("invalid agent budget ledger entry")
+            agent_orders[key] = (agent, currency, debit)
         return cls(
             accounts={k: AccountState.from_json(v) for k, v in data.get("accounts", {}).items()},
             audit_seq=int(data.get("audit_seq", 0)),
             pending=data.get("pending"),
+            agent_orders=agent_orders,
         )
 
 
