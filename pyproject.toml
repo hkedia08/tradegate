@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tradegate-firewall"
-version = "0.2.0"
-description = "The Cloudflare WAF for AI Trading Agents — universal 1-line MCP safety proxy, deterministic pre-trade firewall, HITL soft caps, and SHA-256 audit log"
+version = "0.3.0"
+description = "In-browser order risk preflight + multi-agent governance (policy.yaml roles, exact Decimal session budgets, HITL alerts, opt-in AI drafting) & 1-line MCP safety firewall with SHA-256 audit log"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
