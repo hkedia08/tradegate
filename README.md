@@ -3,7 +3,8 @@
 <!-- mcp-name: io.github.hkedia08/tradegate -->
 
 [![Live App — Order Preflight & MCP](https://img.shields.io/badge/Live%20App-Order%20Preflight%20%26%20MCP-0f766e.svg)](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io)
-[![PyPI](https://img.shields.io/badge/version-0.2.0-0a84ff.svg)](https://github.com/hkedia08/tradegate)
+[![PyPI](https://img.shields.io/badge/PyPI-0.3.0-0a84ff.svg)](https://pypi.org/project/tradegate-firewall/)
+[![Watch 54s Launch Demo](https://img.shields.io/badge/YouTube-54s%20Launch%20Demo-ff0000.svg)](https://youtu.be/sjqy-Yw7o90)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **Free In-Browser Order Risk Preflight & 1-Line MCP Safety Firewall for AI Trading Agents.**
