@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import importlib
 import threading
 import time
 from dataclasses import dataclass
+from types import ModuleType
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -17,10 +19,25 @@ from authlib.oidc.core import CodeIDToken
 from .config import SaasConfig, is_loopback_host
 from .errors import OIDCError
 
+
+def _client_http_module() -> ModuleType:
+    """The HTTP library Authlib's OAuth2Client is built on (``httpx2`` when installed on Authlib >= 1.9).
+
+    Transports, timeouts and errors must come from that same library, or Authlib rejects them.
+    """
+    for base in OAuth2Client.__mro__:
+        root = base.__module__.split(".", 1)[0]
+        if base.__name__ == "Client" and root in ("httpx", "httpx2"):
+            return importlib.import_module(root)
+    return httpx
+
+
+http_lib = _client_http_module()
+
 _ALLOWED_ALGS = ["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512"]
 _CLIENT_AUTH_METHODS = ("client_secret_basic", "client_secret_post")
 _METADATA_TTL_SECONDS = 3600
-_HTTP_TIMEOUT = httpx.Timeout(10.0)
+_HTTP_TIMEOUT = http_lib.Timeout(10.0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,17 +57,18 @@ class VerifiedIdentity:
 class OIDCClient:
     """Discovers provider metadata, builds PKCE authorization URLs and verifies ID tokens."""
 
-    def __init__(self, config: SaasConfig, *, transport: httpx.BaseTransport | None = None) -> None:
+    def __init__(self, config: SaasConfig, *, transport: Any | None = None) -> None:
+        """``transport`` must be a ``BaseTransport`` from :data:`http_lib`."""
         self._config = config
         # One shared, thread-safe transport avoids rebuilding TLS contexts on every sign-in.
-        self._transport = transport if transport is not None else httpx.HTTPTransport(retries=1)
+        self._transport = transport if transport is not None else http_lib.HTTPTransport(retries=1)
         self._lock = threading.Lock()
         self._metadata: dict[str, Any] | None = None
         self._metadata_at = 0.0
         self._jwks: Any = None
 
-    def _http(self) -> httpx.Client:
-        return httpx.Client(timeout=_HTTP_TIMEOUT, transport=self._transport, follow_redirects=False)
+    def _http(self) -> Any:
+        return http_lib.Client(timeout=_HTTP_TIMEOUT, transport=self._transport, follow_redirects=False)
 
     def _get_json(self, url: str) -> dict[str, Any]:
         try:
@@ -58,7 +76,7 @@ class OIDCClient:
                 resp = http.get(url, headers={"Accept": "application/json"})
                 resp.raise_for_status()
                 data = resp.json()
-        except (httpx.HTTPError, ValueError) as exc:
+        except (http_lib.HTTPError, ValueError) as exc:
             raise OIDCError("identity provider is unavailable") from exc
         if not isinstance(data, dict):
             raise OIDCError("identity provider returned invalid metadata")

@@ -21,7 +21,7 @@ from fake_oidc import FakeOIDCProvider
 from tradegate.saas.config import SaasConfig, load_saas_config
 from tradegate.saas.errors import OIDCError
 from tradegate.saas.http import SESSION_COOKIE, SaasRouter, SaasService
-from tradegate.saas.oidc import OIDCClient
+from tradegate.saas.oidc import OIDCClient, http_lib
 from tradegate.ui import create_ui_server
 
 
@@ -335,13 +335,24 @@ def test_invalid_id_tokens_are_rejected(saas_env: Env, tamper: dict[str, Any], f
 
 
 def _oidc_client(issuer: str, metadata: dict[str, Any]) -> OIDCClient:
-    def handler(request: httpx.Request) -> httpx.Response:
+    # Mock objects must come from the same HTTP library Authlib's OAuth2Client uses (httpx or httpx2).
+    def handler(request: Any) -> Any:
         if request.url.path.endswith("/.well-known/openid-configuration"):
-            return httpx.Response(200, json=metadata)
-        return httpx.Response(404)
+            return http_lib.Response(200, json=metadata)
+        return http_lib.Response(404)
 
     config = SaasConfig(issuer=issuer, client_id="tg", client_secret="x", public_origin="https://app.example")
-    return OIDCClient(config, transport=httpx.MockTransport(handler))
+    return OIDCClient(config, transport=http_lib.MockTransport(handler))
+
+
+def test_oidc_http_objects_match_authlib_client_library() -> None:
+    from authlib.integrations.httpx_client import OAuth2Client
+
+    assert http_lib.Client in OAuth2Client.__mro__  # httpx2 when Authlib uses it, else httpx
+    client = OIDCClient(
+        SaasConfig(issuer="https://idp.example", client_id="tg", client_secret="x", public_origin="https://app.example")
+    )
+    assert isinstance(client._transport, http_lib.BaseTransport)
 
 
 @pytest.mark.parametrize(

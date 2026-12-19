@@ -19,8 +19,6 @@ from .config import SaasConfig, load_saas_config
 from .errors import AuthRequiredError, ForbiddenError, OIDCError, Principal, SaasError
 
 if TYPE_CHECKING:
-    import httpx
-
     from tradegate.ui.server import TradeGateUIHandler
 
     from .oidc import OIDCClient
@@ -158,7 +156,7 @@ class SaasService:
         cls,
         config: SaasConfig,
         *,
-        transport: httpx.BaseTransport | None = None,
+        transport: Any | None = None,
         clock: Callable[[], float] = time.time,
     ) -> SaasService:
         from .db import create_db_engine, migrate
