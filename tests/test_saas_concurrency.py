@@ -1,0 +1,336 @@
+"""Domain consistency and concurrency tests for team workspaces, run on SQLite and (when configured) Postgres.
+
+Postgres runs only against a disposable database named by ``TRADEGATE_TEST_POSTGRES_URL``; every table is
+dropped before and after each test, so never point it at a database holding real data.
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+import time
+import uuid
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+
+from sqlalchemy import delete, select, update
+
+from tradegate.saas import db
+from tradegate.saas.errors import ConflictError, Principal, SaasError
+from tradegate.saas.store import SaasStore
+
+PG_URL = (os.environ.get("TRADEGATE_TEST_POSTGRES_URL") or os.environ.get("SAAS_TEST_POSTGRES_URL") or "").strip()
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def store(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[SaasStore]:
+    if request.param == "postgres":
+        if not PG_URL:
+            pytest.skip("set TRADEGATE_TEST_POSTGRES_URL (or SAAS_TEST_POSTGRES_URL) to a disposable Postgres database")
+        url = PG_URL
+    else:
+        url = f"sqlite:///{(tmp_path / 'concurrency.sqlite3').as_posix()}"
+    engine = db.create_db_engine(url)
+    db.metadata.drop_all(engine)
+    db.migrate(engine)
+    assert db.migrate(engine) == db.SCHEMA_VERSION  # idempotent
+    try:
+        yield SaasStore(engine, product="tradegate")
+    finally:
+        db.metadata.drop_all(engine)
+        engine.dispose()
+
+
+def _user(store: SaasStore, subject: str, issuer: str = "https://idp.test") -> Principal:
+    user_id = store.upsert_user(issuer=issuer, subject=subject)
+    token, _ = store.create_session(user_id, absolute_seconds=3600)
+    principal = store.resolve_session(token, idle_seconds=3600)
+    assert principal is not None
+    return principal
+
+
+def _join(store: SaasStore, owner: Principal, joiner: Principal, ws_id: str, role: str) -> str:
+    code = store.create_invite(owner, ws_id, {"role": role})["code"]
+    return store.accept_invite(joiner, {"code": code})["me"]["membership_id"]
+
+
+def _proposal(profile_id: str, **over: Any) -> dict[str, Any]:
+    body = {
+        "profile_id": profile_id,
+        "symbol": "AAPL",
+        "side": "BUY",
+        "quantity": "10",
+        "reference_price": "200",
+        "rationale": "",
+        "idempotency_key": uuid.uuid4().hex,
+        "paper_only": True,
+    }
+    body.update(over)
+    return body
+
+
+def _profile(store: SaasStore, owner: Principal, ws_id: str, name: str, budget: str = "5000") -> str:
+    detail = store.save_profile(
+        owner, ws_id, {"name": name, "allowed_sides": ["BUY", "SELL"], "budget_notional": budget}
+    )
+    return next(p["id"] for p in detail["profiles"] if p["name"] == name)
+
+
+def _team(store: SaasStore) -> dict[str, Any]:
+    owner, member, rev1, rev2 = (_user(store, s) for s in ("owner", "member", "rev1", "rev2"))
+    ws_id = store.create_workspace(owner, {"name": "Desk", "currency": "USD"})["workspace"]["id"]
+    member_mid = _join(store, owner, member, ws_id, "member")
+    rev1_mid = _join(store, owner, rev1, ws_id, "reviewer")
+    _join(store, owner, rev2, ws_id, "reviewer")
+    profile_id = _profile(store, owner, ws_id, "allocator")
+    store.set_binding(owner, ws_id, profile_id, {"membership_id": member_mid}, bind=True)
+    return {
+        "owner": owner,
+        "member": member,
+        "rev1": rev1,
+        "rev2": rev2,
+        "ws": ws_id,
+        "member_mid": member_mid,
+        "rev1_mid": rev1_mid,
+        "profile": profile_id,
+    }
+
+
+def _race(*calls: Callable[[], Any]) -> list[Any]:
+    """Run calls concurrently behind a barrier; return each result or raised exception."""
+    barrier = threading.Barrier(len(calls))
+    results: list[Any] = [None] * len(calls)
+
+    def run(i: int, fn: Callable[[], Any]) -> None:
+        barrier.wait()
+        try:
+            results[i] = fn()
+        except Exception as exc:  # collected for assertions
+            results[i] = exc
+
+    threads = [threading.Thread(target=run, args=(i, fn)) for i, fn in enumerate(calls)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60)
+    return results
+
+
+def _status(store: SaasStore, t: dict[str, Any], proposal_id: str) -> str:
+    detail = store.workspace_detail(t["owner"], t["ws"])
+    return next(p["status"] for p in detail["proposals"] if p["id"] == proposal_id)
+
+
+def _budget_used(store: SaasStore, t: dict[str, Any]) -> str:
+    detail = store.workspace_detail(t["owner"], t["ws"])
+    return next(p["budget_used"] for p in detail["profiles"] if p["id"] == t["profile"])
+
+
+# ---------------------------------------------------------------------------- races
+
+
+def test_competing_decisions_record_exactly_one(store: SaasStore) -> None:
+    t = _team(store)
+    pid = store.submit_proposal(t["member"], t["ws"], _proposal(t["profile"]))["proposal_id"]
+    results = _race(
+        lambda: store.decide_proposal(t["rev1"], t["ws"], pid, {"decision": "approve"}),
+        lambda: store.decide_proposal(t["rev2"], t["ws"], pid, {"decision": "reject", "note": "No"}),
+    )
+    assert sum(isinstance(r, dict) for r in results) == 1
+    assert sum(isinstance(r, ConflictError) for r in results) == 1
+    assert _status(store, t, pid) in {"approved", "rejected"}
+    assert store.verify_audit(t["owner"], t["ws"])["ok"] is True
+
+
+def test_concurrent_approvals_never_overspend_budget(store: SaasStore) -> None:
+    t = _team(store)
+    # Each proposal is 3000 against a 5000 budget: only one may be approved.
+    p1 = store.submit_proposal(t["member"], t["ws"], _proposal(t["profile"], quantity="15"))["proposal_id"]
+    p2 = store.submit_proposal(t["member"], t["ws"], _proposal(t["profile"], quantity="15"))["proposal_id"]
+    results = _race(
+        lambda: store.decide_proposal(t["rev1"], t["ws"], p1, {"decision": "approve"}),
+        lambda: store.decide_proposal(t["rev2"], t["ws"], p2, {"decision": "approve"}),
+    )
+    assert sum(isinstance(r, dict) for r in results) == 1
+    assert _budget_used(store, t) == "3000"
+
+
+def test_duplicate_submit_is_single_proposal_and_single_debit(store: SaasStore) -> None:
+    t = _team(store)
+    body = _proposal(t["profile"], idempotency_key="dup-key-0001")
+    results = _race(*[lambda: store.submit_proposal(t["member"], t["ws"], dict(body)) for _ in range(4)])
+    assert all(isinstance(r, dict) for r in results), results
+    ids = {r["proposal_id"] for r in results}
+    assert len(ids) == 1
+    assert sorted(r["replayed"] for r in results) == [False, True, True, True]
+    pid = ids.pop()
+    store.decide_proposal(t["rev1"], t["ws"], pid, {"decision": "approve"})
+    store.submit_proposal(t["member"], t["ws"], dict(body))  # late retry after approval
+    with pytest.raises(ConflictError):
+        store.decide_proposal(t["rev2"], t["ws"], pid, {"decision": "approve"})
+    assert _budget_used(store, t) == "2000"
+    assert len(store.workspace_detail(t["owner"], t["ws"])["proposals"]) == 1
+
+
+def test_role_change_racing_approval_stays_consistent(store: SaasStore) -> None:
+    t = _team(store)
+    pid = store.submit_proposal(t["member"], t["ws"], _proposal(t["profile"]))["proposal_id"]
+    results = _race(
+        lambda: store.decide_proposal(t["rev1"], t["ws"], pid, {"decision": "approve"}),
+        lambda: store.set_role(t["owner"], t["ws"], t["member_mid"], {"role": "viewer"}),
+    )
+    assert isinstance(results[1], dict)
+    status = _status(store, t, pid)
+    if isinstance(results[0], dict):
+        assert status == "approved"  # approval committed first and remains historical
+        assert _budget_used(store, t) == "2000"
+    else:
+        assert isinstance(results[0], ConflictError)
+        assert status == "withdrawn"
+        assert _budget_used(store, t) == "0"
+    assert store.verify_audit(t["owner"], t["ws"])["ok"] is True
+
+
+def test_reviewer_revoked_mid_race_cannot_decide(store: SaasStore) -> None:
+    t = _team(store)
+    pid = store.submit_proposal(t["member"], t["ws"], _proposal(t["profile"]))["proposal_id"]
+    results = _race(
+        lambda: store.revoke_member(t["owner"], t["ws"], t["rev1_mid"]),
+        lambda: store.decide_proposal(t["rev1"], t["ws"], pid, {"decision": "approve"}),
+    )
+    assert isinstance(results[0], dict)
+    if isinstance(results[1], dict):
+        assert _status(store, t, pid) == "approved"
+    else:
+        assert isinstance(results[1], SaasError)
+        assert _status(store, t, pid) == "pending"
+
+
+def test_auth_request_is_consumed_by_exactly_one_caller(store: SaasStore) -> None:
+    store.create_auth_request(state="state-abc", browser_token="browser-1", nonce="n", verifier="v", ttl=600)
+    # A caller without the matching browser binding cannot burn the legitimate flow.
+    assert store.consume_auth_request(state="state-abc", browser_token="attacker") is None
+    results = _race(*[lambda: store.consume_auth_request(state="state-abc", browser_token="browser-1")] * 6)
+    assert results.count(("n", "v")) == 1
+    assert results.count(None) == 5
+
+
+# ---------------------------------------------------------------------------- binding consistency
+
+
+def test_unbinding_withdraws_only_that_membership_and_profile(store: SaasStore) -> None:
+    t = _team(store)
+    other_profile = _profile(store, t["owner"], t["ws"], "hedger")
+    store.set_binding(t["owner"], t["ws"], other_profile, {"membership_id": t["member_mid"]}, bind=True)
+    store.set_binding(t["owner"], t["ws"], t["profile"], {"membership_id": t["rev1_mid"]}, bind=True)
+
+    approved = store.submit_proposal(t["member"], t["ws"], _proposal(t["profile"], quantity="1"))["proposal_id"]
+    store.decide_proposal(t["rev1"], t["ws"], approved, {"decision": "approve"})
+    affected = store.submit_proposal(t["member"], t["ws"], _proposal(t["profile"]))["proposal_id"]
+    other_profile_pending = store.submit_proposal(t["member"], t["ws"], _proposal(other_profile))["proposal_id"]
+    other_member_pending = store.submit_proposal(t["rev1"], t["ws"], _proposal(t["profile"]))["proposal_id"]
+    assert any(n["proposal_id"] == affected for n in store.notifications(t["rev2"])["items"])
+
+    store.set_binding(t["owner"], t["ws"], t["profile"], {"membership_id": t["member_mid"]}, bind=False)
+
+    assert _status(store, t, affected) == "withdrawn"
+    assert _status(store, t, other_profile_pending) == "pending"
+    assert _status(store, t, other_member_pending) == "pending"
+    assert _status(store, t, approved) == "approved"
+    assert _budget_used(store, t) == "200"
+    for reviewer in (t["rev1"], t["rev2"], t["owner"]):
+        assert all(n["proposal_id"] != affected for n in store.notifications(reviewer)["items"])
+    assert any(n["proposal_id"] == other_profile_pending for n in store.notifications(t["rev2"])["items"])
+    with pytest.raises(ConflictError):
+        store.decide_proposal(t["rev2"], t["ws"], affected, {"decision": "approve"})
+    events = store.workspace_detail(t["owner"], t["ws"])["audit"]["events"]
+    withdrawn = [e for e in events if e["action"] == "proposal_withdrawn"]
+    assert [e["details"]["proposal_id"] for e in withdrawn] == [affected]
+    assert store.verify_audit(t["owner"], t["ws"])["ok"] is True
+
+
+@pytest.mark.parametrize("drift", ["binding", "role", "membership"])
+def test_approval_rechecks_submitter_access_in_transaction(store: SaasStore, drift: str) -> None:
+    t = _team(store)
+    pid = store.submit_proposal(t["member"], t["ws"], _proposal(t["profile"]))["proposal_id"]
+    # Simulate state drift that bypassed the normal withdrawal path (e.g. a manual data fix).
+    with store.engine.begin() as conn:
+        if drift == "binding":
+            conn.execute(delete(db.agent_bindings).where(db.agent_bindings.c.membership_id == t["member_mid"]))
+        elif drift == "role":
+            conn.execute(update(db.memberships).where(db.memberships.c.id == t["member_mid"]).values(role="viewer"))
+        else:
+            conn.execute(update(db.memberships).where(db.memberships.c.id == t["member_mid"]).values(status="revoked"))
+    with pytest.raises(ConflictError):
+        store.decide_proposal(t["rev1"], t["ws"], pid, {"decision": "approve"})
+    assert _status(store, t, pid) == "pending"
+    store.decide_proposal(t["rev1"], t["ws"], pid, {"decision": "reject", "note": "Submitter lost access"})
+    assert _status(store, t, pid) == "rejected"
+    assert _budget_used(store, t) == "0"
+
+
+# ---------------------------------------------------------------------------- metrics consent
+
+
+def _activity_state(store: SaasStore, user_id: str) -> tuple[int, int]:
+    with store.engine.connect() as conn:
+        days = conn.execute(select(db.activity_days).where(db.activity_days.c.user_id == user_id)).all()
+        total = conn.execute(select(db.action_counts.c.count)).scalars().all()
+    return len(days), sum(total)
+
+
+def test_opt_out_clears_activity_recorded_by_an_in_flight_transaction(store: SaasStore) -> None:
+    user = _user(store, "consent-a")
+    store.update_preferences(user, {"metrics_opt_in": True})
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with store.engine.begin() as event_tx:
+            store.record_activity(event_tx, user.user_id, "workspace_created")
+            opt_out = pool.submit(store.update_preferences, user, {"metrics_opt_in": False})
+            time.sleep(0.5)
+            assert not opt_out.done()  # waits on the consent row instead of missing the uncommitted day
+        assert opt_out.result(timeout=10)["preferences"]["metrics_opt_in"] is False
+    assert _activity_state(store, user.user_id) == (0, 1)  # linked day cleared, unlinked total kept
+    assert store.export(user)["activity_days"] == []
+
+
+def test_activity_waiting_on_an_opt_out_is_not_recorded(store: SaasStore) -> None:
+    user = _user(store, "consent-b")
+    store.update_preferences(user, {"metrics_opt_in": True})
+
+    def record() -> None:
+        with store.engine.begin() as conn:
+            store.record_activity(conn, user.user_id, "workspace_created")
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with store.engine.begin() as consent_tx:  # the opt-out transaction, held open mid-flight
+            consent_tx.execute(
+                select(db.preferences.c.user_id).where(db.preferences.c.user_id == user.user_id).with_for_update()
+            )
+            consent_tx.execute(
+                update(db.preferences).where(db.preferences.c.user_id == user.user_id).values(metrics_opt_in=False)
+            )
+            activity = pool.submit(record)
+            time.sleep(0.5)
+            assert not activity.done()
+        activity.result(timeout=10)
+    assert _activity_state(store, user.user_id) == (0, 0)
+
+
+def test_persisted_state_survives_new_engine(store: SaasStore) -> None:
+    t = _team(store)
+    pid = store.submit_proposal(t["member"], t["ws"], _proposal(t["profile"]))["proposal_id"]
+    store.decide_proposal(t["rev1"], t["ws"], pid, {"decision": "approve"})
+    fresh = SaasStore(db.create_db_engine(store.engine.url.render_as_string(hide_password=False)), product="tradegate")
+    try:
+        assert _status(fresh, t, pid) == "approved"
+        assert fresh.verify_audit(t["owner"], t["ws"])["ok"] is True
+        with fresh.engine.connect() as conn:
+            assert conn.execute(select(db.schema_migrations.c.version)).scalars().all() == [db.SCHEMA_VERSION]
+    finally:
+        fresh.engine.dispose()

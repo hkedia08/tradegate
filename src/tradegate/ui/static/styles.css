@@ -1810,7 +1810,8 @@ dialog::backdrop {
 
 .mode-switcher {
   display: inline-grid;
-  grid-template-columns: auto auto;
+  grid-auto-flow: column;
+  grid-auto-columns: auto;
   gap: 3px;
   padding: 3px;
   border-radius: var(--radius-pill);
@@ -2662,17 +2663,19 @@ dialog::backdrop {
 
 @media (max-width: 680px) {
   .topbar {
-    grid-template-columns: minmax(0, 1fr) auto;
+    /* Brand keeps its natural width; signed-in actions shrink and wrap instead of covering it. */
+    grid-template-columns: auto minmax(0, 1fr);
     grid-template-areas: "brand right" "center center";
     padding: 8px 10px;
     gap: 8px;
   }
-  .topbar .brand { grid-area: brand; }
-  .topbar .topbar-right { grid-area: right; justify-content: flex-end; width: auto; }
+  .topbar .brand { grid-area: brand; min-width: max-content; }
+  .topbar .topbar-right { grid-area: right; justify-content: flex-end; width: auto; min-width: 0; flex-wrap: wrap; row-gap: 6px; }
+  .topbar-right #wsAccountBtn { max-width: min(9.5rem, 100%); }
   .topbar .topbar-center { grid-area: center; width: 100%; }
   .brand-sub, #topModeChip { display: none; }
-  .mode-switcher { width: 100%; grid-template-columns: 1fr 1fr; }
-  .mode-switcher button { min-height: 36px; font-size: 12.5px; }
+  .mode-switcher { width: 100%; grid-auto-columns: 1fr; }
+  .mode-switcher button { min-height: 36px; font-size: 12px; padding: 0 6px; }
   .topbar-right button { min-height: 36px; padding: 0 10px; font-size: 12px; }
   .pf-intro { flex-direction: row; align-items: flex-start; gap: 10px; padding: 2px; }
   .pf-title { font-size: 16px; }
@@ -2818,4 +2821,9 @@ dialog::backdrop {
   .topbar-right { justify-content: flex-start; flex-wrap: wrap; }
   .arena-hero { flex-direction: column; align-items: flex-start; }
   .retry-strip { grid-template-columns: repeat(3, 1fr); }
+}
+
+/* Three mode tabs must fit inside the header on the narrowest phones. */
+@media (max-width: 380px) {
+  .topbar .mode-switcher button { font-size: 11px; padding: 0 3px; letter-spacing: 0; }
 }

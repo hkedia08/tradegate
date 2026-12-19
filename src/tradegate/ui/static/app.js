@@ -1288,22 +1288,18 @@
   }
 
   function setAppMode(mode) {
-    const isSandbox = mode === "sandbox";
-    const pfView = $("preflightView");
-    const sbView = $("sandboxView");
-    if (pfView) pfView.hidden = isSandbox;
-    if (sbView) sbView.hidden = !isSandbox;
-
-    const btnPf = $("modePreflightBtn");
-    const btnSb = $("modeSandboxBtn");
-    if (btnPf) {
-      btnPf.classList.toggle("active", !isSandbox);
-      btnPf.setAttribute("aria-selected", String(!isSandbox));
-    }
-    if (btnSb) {
-      btnSb.classList.toggle("active", isSandbox);
-      btnSb.setAttribute("aria-selected", String(isSandbox));
-    }
+    const resolved = mode === "sandbox" || mode === "workspace" ? mode : "preflight";
+    const isSandbox = resolved === "sandbox";
+    const views = { preflight: $("preflightView"), sandbox: $("sandboxView"), workspace: $("workspaceView") };
+    const buttons = { preflight: $("modePreflightBtn"), sandbox: $("modeSandboxBtn"), workspace: $("modeWorkspaceBtn") };
+    Object.entries(views).forEach(([name, view]) => {
+      if (view) view.hidden = name !== resolved;
+    });
+    Object.entries(buttons).forEach(([name, btn]) => {
+      if (!btn) return;
+      btn.classList.toggle("active", name === resolved);
+      btn.setAttribute("aria-selected", String(name === resolved));
+    });
 
     document.querySelectorAll("[data-sandbox-only='1']").forEach((el) => {
       el.hidden = !isSandbox;
@@ -1311,22 +1307,31 @@
 
     const chip = $("topModeChip");
     const chipLabel = $("topModeLabel");
-    if (chipLabel) {
-      chipLabel.textContent = isSandbox ? "Paper Simulation" : "In-Browser · Read-Only";
-    }
-    if (chip) {
-      chip.title = isSandbox
-        ? "Hosted paper-only simulation — no real orders, no live broker connection"
-        : "Holdings and orders stay in the browser. Optional server AI sends only the goal and currency when you choose it. No broker access.";
-    }
+    const labels = {
+      preflight: "In-Browser · Read-Only",
+      sandbox: "Paper Simulation",
+      workspace: "Team · Paper-Only Records",
+    };
+    const titles = {
+      preflight:
+        "Holdings and orders stay in the browser. Optional server AI sends only the goal and currency when you choose it. No broker access.",
+      sandbox: "Hosted paper-only simulation — no real orders, no live broker connection",
+      workspace:
+        "Signed-in team governance records. Only what you explicitly enter here is saved. Nothing is sent to a broker.",
+    };
+    if (chipLabel) chipLabel.textContent = labels[resolved];
+    if (chip) chip.title = titles[resolved];
 
     if (isSandbox) {
       ensureSandboxLoaded();
     }
+    document.dispatchEvent(new CustomEvent("tradegate:mode", { detail: { mode: resolved } }));
   }
 
   if ($("modePreflightBtn")) $("modePreflightBtn").addEventListener("click", () => setAppMode("preflight"));
   if ($("modeSandboxBtn")) $("modeSandboxBtn").addEventListener("click", () => setAppMode("sandbox"));
+  if ($("modeWorkspaceBtn")) $("modeWorkspaceBtn").addEventListener("click", () => setAppMode("workspace"));
+  window.TradeGateApp = Object.freeze({ setAppMode, showToast });
   if ($("pfSwitchSandboxBtn")) $("pfSwitchSandboxBtn").addEventListener("click", () => setAppMode("sandbox"));
 
   // =========================================================================
@@ -2462,6 +2467,6 @@
     updateReadinessChecklist();
   })();
 
-  // Initial Load: start on Read-Only Order Preflight (zero network calls)
-  setAppMode("preflight");
+  // Initial Load: start on Read-Only Order Preflight (zero network calls) unless a team-workspace link was opened.
+  setAppMode(window.location.hash === "#workspace" ? "workspace" : "preflight");
 })();

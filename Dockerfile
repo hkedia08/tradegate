@@ -9,7 +9,7 @@ WORKDIR /app
 COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
 
-RUN pip install --no-cache-dir ".[yaml]" \
+RUN pip install --no-cache-dir ".[yaml,saas]" \
     && useradd --create-home --shell /bin/sh tradegate \
     && chown -R tradegate:tradegate /app
 

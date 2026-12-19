@@ -261,7 +261,7 @@ For a hosted UI, set these optional environment variables before starting `trade
 - `PUBLIC_BASE_URL` sets the canonical URL, social preview URLs and sitemap location. It defaults to `https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io`. Use an absolute HTTP(S) URL without credentials, a query or a fragment. Trailing slashes are removed; invalid values log a warning and use the default.
 - `GOOGLE_SITE_VERIFICATION` is the **public content value** from the Google Search Console HTML tag, not the entire tag. Leave it unset to omit verification metadata.
 
-`/robots.txt` points to `/sitemap.xml` and asks crawlers to skip `/api/` and `/healthz`. Only the preflight landing page is listed. Both files and the self-hosted `/og-image.svg` preview are served without opening a sandbox session.
+`/robots.txt` points to `/sitemap.xml` and asks crawlers to skip `/api/`, `/auth/` and `/healthz`. Only the preflight landing page is listed. Both files and the self-hosted `/og-image.svg` preview are served without opening a sandbox session.
 
 The separate **Paper Sandbox** tab provides an isolated `$100,000` paper account (`AAPL`, `MSFT`, `NVDA`, `SPY`, 20% position/order cap, 5% price collar, 300s snapshot staleness cap, NYSE holidays, `allow_downsize=true`) with:
 
@@ -269,6 +269,112 @@ The separate **Paper Sandbox** tab provides an isolated `$100,000` paper account
 - **Live Risk Policy Editor (`Policy`)**: Edit position/order/gross caps, daily order limit, `allow_downsize`, and blocked symbols live — reloads `DefaultRiskEngine` against the same positions, kill switch, and SHA-256 hash chain.
 - **Self-Serve Verification & MCP Kit (`Export .jsonl` / `Connect MCP`)**: Download the raw on-disk `audit.jsonl` to run `tradegate verify-audit` locally, and copy ready-to-paste MCP configs for Claude Desktop, Cursor, or Copilot.
 - **Custom order ticket**, real-time exposure/weight gauges, operator kill-switch trip/release controls, non-allocating `/healthz` & `/api/metrics` telemetry endpoints, and one-click sandbox reset.
+
+## Team Workspaces (Optional Sign-In)
+
+The **Team Workspace** tab adds optional signed-in team governance for AI trading agents. It is **off by default**. Without configuration, the anonymous Order Preflight, Paper Sandbox, CLI and MCP server work exactly as before, and `/api/account` reports `{"enabled": false, "authenticated": false}`.
+
+When it is enabled, a signed-in owner can:
+
+- create a private workspace, invite teammates with one-time links, and assign or revoke the **owner**, **reviewer**, **member** or **viewer** roles;
+- define agent profiles (allowed sides, allowed or blocked symbols, per-order cap, notional budget) and bind **verified signed-in identities** to them. An `agent_id` alone is never trusted.
+
+Bound members submit explicit **paper-only** proposals. TradeGate evaluates each one deterministically against the workspace and agent policy and the remaining budget. Policy checks reuse the existing `AgentRoleConfig` validation and only ever tighten limits.
+
+A **different** reviewer or owner then approves or rejects the proposal:
+
+- Self-approval is refused.
+- Approval re-runs the checks.
+- The budget is derived from approved proposals, so retries and double clicks can never double-debit it.
+- Every action is appended to a per-workspace SHA-256 hash-chained audit trail, which you can verify and export.
+- Reviewers get in-app notifications.
+
+Each account also has onboarding, synced preferences, an export, "sign out everywhere", confirmed workspace deletion and confirmed account deletion. Optional, off-by-default usage counts (account-linked active days plus unlinked action totals) and a feedback form are also available.
+
+**Approving a proposal records a decision. It never places, routes or connects to an order, and workspaces are never wired to a broker.** Holdings, preflight inputs, sandbox state and broker credentials stay local. Only what you explicitly type into the workspace is stored. The page does not even contact the account API until you open the Team Workspace tab.
+
+Install the optional extra and register **one OpenID Connect app for TradeGate** with your identity provider. Use the authorization-code flow with a confidential client and the redirect URI `<SAAS_PUBLIC_ORIGIN>/auth/callback`. TradeGate keeps its own client registration, host-only session cookie and dedicated database.
+
+```bash
+pip install -e ".[saas]"          # Authlib, httpx, SQLAlchemy, psycopg
+export SAAS_ENABLED=1
+export SAAS_OIDC_ISSUER="https://login.example.com/tenant/v2.0"   # exact issuer from discovery
+export SAAS_OIDC_CLIENT_ID="..."
+export SAAS_OIDC_CLIENT_SECRET="..."
+export SAAS_PUBLIC_ORIGIN="https://tradegate.example.com"        # exact external origin, no path
+export SAAS_DATABASE_URL="postgresql://user:pass@db.example.com/tradegate"   # dedicated database
+tradegate saas migrate            # optional: the server also migrates at startup
+tradegate ui --host 0.0.0.0 --no-browser
+```
+
+| Variable | Notes |
+| --- | --- |
+| `SAAS_ENABLED` | Must be exactly `1`. Any other value keeps sign-in off. |
+| `SAAS_OIDC_ISSUER` | HTTPS issuer. HTTP is only accepted for loopback test providers. Compared verbatim: discovery must report exactly the same string (including any trailing slash). Discovery endpoints must be HTTPS unless both the issuer and the endpoint are loopback. |
+| `SAAS_OIDC_CLIENT_ID` / `SAAS_OIDC_CLIENT_SECRET` | TradeGate's own confidential client registration. The token request uses `client_secret_basic`, or `client_secret_post` if that is all the provider advertises; providers offering neither are refused. |
+| `SAAS_PUBLIC_ORIGIN` | Must use HTTPS except on loopback development hosts (`localhost`, `*.localhost` such as `http://tradegate.localhost:8790`, `127.0.0.1`). Used for the exact redirect URI and the same-origin check on writes. |
+| `SAAS_DATABASE_URL` | Use `postgresql://…` in hosted deployments. `sqlite:///path` is fine for a single host. In-memory databases are refused. |
+
+If the configuration is partial or invalid, the server logs only the **names** of the problem variables and keeps sign-in disabled. It never falls back to a simulated sign-in or to in-memory storage.
+
+**Security model**
+
+Sign-in:
+
+- Authorization-code flow with PKCE (S256) via Authlib.
+- `state` is one-use, bound to the browser and expires after 10 minutes.
+- The ID token is verified for its signature against the provider's JWKS, plus issuer, audience, expiry, issued-at and nonce. An unknown signing key triggers one JWKS refresh, so provider key rotation needs no restart; keys the provider no longer publishes are rejected.
+
+Sessions:
+
+- Sessions are random server-side tokens; only their SHA-256 hash is stored.
+- They expire after 12 hours idle or 7 days absolute, are rotated at sign-in and can be revoked, including from every device at once.
+- The cookie is `__Host-tg_account`: `HttpOnly; Secure; SameSite=Lax; Path=/`, host-only with no `Domain`.
+
+Requests and data:
+
+- Every `POST` requires the exact `Origin` and a per-session `X-CSRF-Token`.
+- Responses are `no-store`.
+- Users are keyed by the verified issuer, subject and product. Every query is scoped and authorized on the server by workspace membership and role.
+- Logs never include tokens, cookies, claims or configuration values.
+
+Usage counts:
+
+- Opt-in only (off by default).
+- Each active day is stored linked to the account's internal ID (not its name or email) so distinct active and returning accounts can be counted. Per-day counts of meaningful actions are stored without any account link.
+- They never include symbols, amounts, order details, names or email addresses.
+- Turning usage sharing off deletes that account's linked active days for this product; the unlinked action totals remain. Deleting the account removes them too.
+
+Operator commands (these read only `SAAS_DATABASE_URL`):
+
+```bash
+tradegate saas migrate                 # create/upgrade schema (versioned, refuses newer schemas)
+tradegate saas metrics --days 28       # aggregate opt-in active/returning counts, no identities
+tradegate saas feedback --limit 50     # recent in-app feedback text, no identities
+```
+
+**Local try-out with the bundled test provider** (development only, issues identities without a password):
+
+```bash
+pip install -e ".[dev]"
+python tests/fake_oidc.py --port 9400 --client tradegate:dev-secret:http://localhost:8790/auth/callback
+# in another shell
+SAAS_ENABLED=1 SAAS_OIDC_ISSUER=http://127.0.0.1:9400 SAAS_OIDC_CLIENT_ID=tradegate \
+SAAS_OIDC_CLIENT_SECRET=dev-secret SAAS_PUBLIC_ORIGIN=http://localhost:8790 \
+SAAS_DATABASE_URL=sqlite:///var/saas.sqlite3 tradegate ui --no-browser
+# open http://localhost:8790/#workspace ; switch the next identity with http://127.0.0.1:9400/subject?name=bob
+```
+
+Use `http://localhost`, not `127.0.0.1`, so browsers accept the `Secure` cookie without TLS. Optionally use `http://tradegate.localhost:8790` instead: it is simply a local loopback host name, and browsers treat `*.localhost` as a secure context, so the `Secure` cookie also works there without TLS. Use a separate browser profile or a private window for the second identity.
+
+**Limits**
+
+- Workspace records are governance records only. There is no order execution, no market data and no live broker connection.
+- The default test suite uses disposable SQLite. `tests/test_saas_concurrency.py` also runs every case against Postgres when `TRADEGATE_TEST_POSTGRES_URL` (or `SAAS_TEST_POSTGRES_URL`) names a **disposable** database: it drops all workspace tables before and after each test. CI runs it against a `postgres:16` service. It covers competing decisions, concurrent approvals against one budget, role changes and revocations racing approvals, duplicate submits and one-use login state.
+- Removing an agent binding withdraws only that member's pending proposals for that profile and clears their review alerts. Approval re-checks, in the same transaction, that the submitter is still an active member with a submitting role and still bound to the profile. Earlier approvals are never changed.
+- Notifications are in-app only and refresh by polling about every 30 seconds. No email is sent.
+- Display names are chosen by each user and are visible to members of the workspaces they join.
+- Deleting a workspace or an account keeps only a minimal receipt with the event count and final audit hash. The audit history of shared workspaces stays with the workspace and shows the deleted account as "Deleted account".
 
 ## MCP Server
 
@@ -359,6 +465,7 @@ tradegate demo
 - **Paper/sandbox only:** Not designed or authorized for live capital routing. `AlpacaPaperBroker` refuses any URL other than `https://paper-api.alpaca.markets`, and `LocalPaperBroker` refuses `TradingMode.LIVE`.
 - **Long-only cash model:** Short positions and margin borrowing are rejected by design.
 - **Single-host locking:** Single-writer exclusion uses OS advisory/byte-range file locks on a local filesystem; multi-host active-active deployments are out of scope.
+- **Team workspaces are records, not execution:** Approved workspace proposals are never sent to a broker. See [Team Workspaces](#team-workspaces-optional-sign-in) for hosting limits.
 - **Market data:** TradeGate does not ship a live market-data feed. Callers supply reference prices (or configure marks on `LocalPaperBroker`); missing prices for held positions fail closed on buys.
 
 ## License

@@ -1,9 +1,10 @@
-"""Command-line interface for TradeGate (`proxy`, `init`, `verify`, `doctor`, `demo`, `ui`, `mcp`)."""
+"""Command-line interface for TradeGate (`proxy`, `init`, `verify`, `doctor`, `demo`, `ui`, `mcp`, `saas`)."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections.abc import Sequence
 from decimal import Decimal
@@ -171,6 +172,44 @@ def _cmd_ui(args: argparse.Namespace) -> int:
     )
 
 
+def _cmd_saas(args: argparse.Namespace) -> int:
+    """Operator commands for optional team workspaces. Needs only SAAS_DATABASE_URL (never prints it)."""
+    url = os.environ.get("SAAS_DATABASE_URL", "").strip()
+    if not url:
+        print("SAAS_DATABASE_URL is not set.", file=sys.stderr)
+        return 2
+    try:
+        from tradegate.saas import PRODUCT
+        from tradegate.saas.config import validate_database_url
+        from tradegate.saas.db import create_db_engine, migrate
+        from tradegate.saas.store import SaasStore
+    except ImportError:
+        print("Team workspaces need the optional extra: pip install 'tradegate-firewall[saas]'", file=sys.stderr)
+        return 2
+    try:
+        engine = create_db_engine(validate_database_url(url))
+    except ValueError as exc:  # validation messages never include the URL
+        print(str(exc), file=sys.stderr)
+        return 2
+    except Exception as exc:  # never echo the URL, which may embed credentials
+        print(f"Could not open SAAS_DATABASE_URL ({type(exc).__name__}).", file=sys.stderr)
+        return 2
+    try:
+        version = migrate(engine)
+        if args.saas_command == "migrate":
+            print(json.dumps({"schema_version": version}))
+            return 0
+        store = SaasStore(engine, product=PRODUCT)
+        if args.saas_command == "metrics":
+            result: object = store.metrics_summary(days=args.days)
+        else:
+            result = store.list_feedback(limit=args.limit)
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+    finally:
+        engine.dispose()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="tradegate",
@@ -282,6 +321,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_ui.add_argument("--no-browser", action="store_true", help="Do not open a browser window automatically.")
     p_ui.set_defaults(func=_cmd_ui)
+
+    p_saas = sub.add_parser(
+        "saas",
+        help="Operator tools for optional signed-in team workspaces (uses SAAS_DATABASE_URL).",
+    )
+    saas_sub = p_saas.add_subparsers(dest="saas_command", required=True)
+    saas_sub.add_parser("migrate", help="Create or upgrade the team-workspace database schema.")
+    p_metrics = saas_sub.add_parser(
+        "metrics", help="Show opt-in, aggregate distinct active/returning account counts (no PII)."
+    )
+    p_metrics.add_argument("--days", type=int, default=28, help="Reporting window in days (default: 28).")
+    p_feedback = saas_sub.add_parser("feedback", help="List recent in-app feedback (no identities).")
+    p_feedback.add_argument("--limit", type=int, default=50, help="Maximum entries (default: 50).")
+    p_saas.set_defaults(func=_cmd_saas)
 
     return parser
 

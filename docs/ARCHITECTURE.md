@@ -105,8 +105,16 @@ src/tradegate/
 ├── gateway.py               # TradeGateway: coordinates RiskEngine + BrokerAdapter under RLock
 ├── mcp_server.py            # 6-tool stdio MCP server (MCPServer / FastMCP)
 ├── demo.py                  # Reproducible 8-scenario local CLI benchmark with real latency stats
-├── cli.py                   # `tradegate` CLI (`verify-audit`, `demo`, `mcp`, `ui`)
+├── cli.py                   # `tradegate` CLI (`verify-audit`, `demo`, `mcp`, `ui`, `saas`)
 ├── py.typed                 # PEP 561 typed package marker
+│
+├── saas/                    # Optional signed-in team workspaces (disabled unless SAAS_ENABLED=1)
+│   ├── config.py            # Strict env loading; reports variable names only, never values
+│   ├── oidc.py              # Authlib authorization code + PKCE, discovery, JWKS ID-token verification
+│   ├── db.py                # SQLAlchemy Core schema (tg_* tables) + versioned migrations
+│   ├── evaluation.py        # Deterministic paper-proposal policy/budget evaluation (reuses AgentRoleConfig)
+│   ├── store.py             # Authorization-enforcing domain store: sessions, workspaces, roles, audit chain
+│   └── http.py              # /auth/* and /api/saas/* routes, cookies, Origin + CSRF checks
 │
 └── ui/                      # Zero-external-dependency interactive Web UI (`tradegate ui`)
     ├── policy.py            # Frozen Pydantic HTTP schemas: PolicySettings, OrderRequest, KillSwitchRequest
@@ -117,7 +125,9 @@ src/tradegate/
     └── static/              # Vanilla frontend assets (zero CDN/build step)
         ├── index.html       # Semantic markup (Apple-inspired plain-English desk)
         ├── styles.css       # Dark glass bento layout, WCAG AA+ contrast, 1280x720 fit
-        └── app.js           # Client state, 4-step pipeline visualizer, sheets & audit filters
+        ├── app.js           # Client state, 4-step pipeline visualizer, sheets & audit filters
+        ├── workspace.js     # Team Workspace UI (only talks to /auth/* and /api/saas/*)
+        └── workspace.css    # Teal, responsive, accessible workspace styles
 ```
 
 ---
@@ -258,6 +268,29 @@ The session is the lifetime of the engine state ledger, not the process or calen
 
 Agent IDs are role selectors, not authenticated user identities. Bind an agent-specific MCP server to its profile with `TRADEGATE_AGENT_ID` and restrict access to the underlying paper broker, policy/state files, and operator tools. Independent processes cannot share a state directory as simultaneous writers. Browser profile simulations do not change this policy or populate the Python ledger.
 
+### Optional team workspaces (`saas/`)
+
+`ui/server.py` hands every request to `SaasRouter` first. When sign-in is not configured, the router answers only `GET /api/account` with `{"enabled": false, "authenticated": false}` and `/auth/*` and `/api/saas/*` with 404. Everything else falls through to the existing anonymous routes, so the preflight, sandbox, CLI and MCP paths are untouched.
+
+When it is enabled:
+
+- **Identity.** `oidc.py` runs the authorization-code flow with PKCE through Authlib, as a confidential client (`client_secret_basic` or `client_secret_post`). It compares the issuer verbatim, requires HTTPS discovery endpoints outside loopback, and refreshes the JWKS once on an unknown key to follow provider key rotation. TradeGate uses its own OIDC client registration, dedicated database and host-only cookie. One-use login state is consumed by a status-checked delete that only the matching browser flow can trigger. The verified issuer and subject map to a product-scoped internal user. Display names come only from the user's own preferences, never from token claims.
+- **Sessions.** Sessions live server-side and are stored as SHA-256 hashes with idle and absolute expiry. The `__Host-` cookie is host-only. Every `POST` must carry the exact `Origin` and a per-session CSRF token.
+- **Authorization.** Every store method checks workspace membership and role on the server before reading or writing.
+  - Agent bindings link a membership to a profile, which is how a submitter is authorized. A free-form `agent_id` is never used for this.
+  - Revoking a member removes their bindings, withdraws their pending proposals and clears their notifications.
+  - Removing one binding withdraws only that member's pending proposals for that profile and clears their review alerts.
+  - Approval re-checks inside the same transaction that the submitter is still an active member with a submitting role and still bound to the profile.
+- **Evaluation.** `evaluation.evaluate()` is pure and deterministic:
+  - It runs the checks in order: paper-only, side, workspace blocklist, agent symbols, workspace cap, agent cap and agent budget.
+  - It stores a policy fingerprint with each result.
+  - Approval re-evaluates the proposal against the current budget inside the same database transaction, guarded by a workspace row lock and a status-checked update.
+  - `tests/test_saas_concurrency.py` runs these races on SQLite and, when a disposable Postgres URL is supplied, on Postgres (CI uses a `postgres:16` service).
+- **Idempotency.** Submissions are idempotent per workspace through a client idempotency key. Used budget is computed as the sum of approved notional in the current budget epoch, so there is no counter to double-debit.
+- **Audit.** Each workspace has its own `prev_hash` → `hash` SHA-256 chain over canonical JSON, which can be verified through the API, the UI and the export.
+- **Deletion.** Deletion is scoped and confirmed. A solo workspace is deleted along with the account. The account cannot be deleted while it is the sole owner of a shared workspace. Shared histories keep the actor slot and show "Deleted account".
+- **Not connected to execution.** Approved records are never connected to `TradeGateway` or any broker adapter.
+
 ### Server AI draft boundary
 
 Server AI is optional and disabled by default. `GET /api/preflight/ai/status` exposes only whether it is configured. An explicit `POST /api/preflight/ai/draft` sends the bounded goal and currency, never holdings or orders, and returns only a verified holding cap and cash minimum. TradeGate does not persist or log these payloads. The configured provider may have its own retention policy. The endpoint enforces a 15-second deadline, limits concurrent work and requests per direct peer IP, and rejects redirects and private DNS destinations (except expressly configured loopback). A reverse proxy can make visitors share one IP quota; add operator-managed access controls before exposing this optional endpoint publicly.
@@ -309,7 +342,8 @@ The Web UI (`tradegate ui`) runs on Python's stdlib `ThreadingHTTPServer` with z
 ruff check src tests
 ruff format --check src tests
 
-# Full test suite (unit, property-based Hypothesis, CLI, MCP, HTTP UI)
+# Full test suite (unit, property-based Hypothesis, CLI, MCP, HTTP UI, team workspaces with a local fake OIDC provider;
+# the browser test runs when Playwright + Chromium are installed)
 pytest -v
 
 # Reproducible CLI benchmark

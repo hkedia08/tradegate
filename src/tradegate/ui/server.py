@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 from pydantic import AnyHttpUrl, TypeAdapter, ValidationError
 
 from tradegate.risk.kill_switch import KillSwitchError
+from tradegate.saas.http import SaasRouter, SaasService
 
 from .ai import DraftError, GoalDrafter
 from .metrics import MetricsCollector
@@ -70,6 +71,8 @@ _STATIC_ASSETS: dict[str, tuple[str, str]] = {
     "/assets/styles.css": ("styles.css", "text/css; charset=utf-8"),
     "/assets/preflight.js": ("preflight.js", "application/javascript; charset=utf-8"),
     "/assets/app.js": ("app.js", "application/javascript; charset=utf-8"),
+    "/assets/workspace.js": ("workspace.js", "application/javascript; charset=utf-8"),
+    "/assets/workspace.css": ("workspace.css", "text/css; charset=utf-8"),
 }
 
 _POST_SESSION_ROUTES: dict[str, tuple[str, Callable[[SandboxSession, dict[str, Any]], dict[str, Any]]]] = {
@@ -136,7 +139,10 @@ def _render_index(base_url: str) -> bytes:
 
 
 def _crawler_assets(base_url: str) -> dict[str, tuple[str, bytes]]:
-    robots = f"User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /healthz\nSitemap: {base_url}/sitemap.xml\n"
+    robots = (
+        "User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /auth/\nDisallow: /healthz\n"
+        f"Sitemap: {base_url}/sitemap.xml\n"
+    )
     sitemap = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
@@ -167,8 +173,15 @@ class TradeGateUIServer(ThreadingHTTPServer):
 
     allow_reuse_address = True
 
-    def __init__(self, server_address: tuple[str, int], *, provider: SessionProvider) -> None:
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        *,
+        provider: SessionProvider,
+        saas_router: SaasRouter | None = None,
+    ) -> None:
         self.provider = provider
+        self.saas = saas_router if saas_router is not None else SaasRouter(SaasService.from_env())
         self.metrics = MetricsCollector()
         self.goal_drafter = GoalDrafter()
         self.csp_policy, self.x_frame_options = _build_frame_headers()
@@ -182,6 +195,7 @@ class TradeGateUIServer(ThreadingHTTPServer):
 
     def close_resources(self) -> None:
         self.provider.close()
+        self.saas.close()
 
     def __enter__(self) -> TradeGateUIServer:
         return self
@@ -223,7 +237,7 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
         body: bytes,
         *,
         extra_headers: dict[str, str] | None = None,
-        set_cookie: str | None = None,
+        set_cookie: str | list[str] | None = None,
         send_body: bool = True,
     ) -> None:
         self.send_response(status)
@@ -235,8 +249,8 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
             self.send_header("X-Frame-Options", self.server.x_frame_options)
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", self.server.csp_policy)
-        if set_cookie:
-            self.send_header("Set-Cookie", set_cookie)
+        for cookie in [set_cookie] if isinstance(set_cookie, str) else set_cookie or []:
+            self.send_header("Set-Cookie", cookie)
         if extra_headers:
             for k, v in extra_headers.items():
                 self.send_header(k, v)
@@ -249,7 +263,7 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
         status: int,
         data: dict[str, Any],
         *,
-        set_cookie: str | None = None,
+        set_cookie: str | list[str] | None = None,
         extra_headers: dict[str, str] | None = None,
         send_body: bool = True,
     ) -> None:
@@ -312,6 +326,8 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, {"error": f"not found: {path}"}, send_body=False)
 
     def do_GET(self) -> None:
+        if self.server.saas.handle(self, "GET"):
+            return
         path = urlparse(self.path).path
         if path == "/api/preflight/ai/status":
             self._send_json(HTTPStatus.OK, {"enabled": self.server.goal_drafter.enabled})
@@ -367,6 +383,8 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, {"error": f"not found: {path}"})
 
     def do_POST(self) -> None:
+        if self.server.saas.handle(self, "POST"):
+            return
         path = urlparse(self.path).path
         if path == "/api/preflight/ai/draft":
             self._draft_goal()
@@ -439,8 +457,12 @@ def create_ui_server(
     multi_session: bool = False,
     max_sessions: int = DEFAULT_MAX_SESSIONS,
     session_ttl_seconds: float = DEFAULT_SESSION_TTL_SECONDS,
+    saas_router: SaasRouter | None = None,
 ) -> TradeGateUIServer:
-    """Create a bound :class:`TradeGateUIServer` ready for ``serve_forever()``."""
+    """Create a bound :class:`TradeGateUIServer` ready for ``serve_forever()``.
+
+    Sign-in is read from ``SAAS_*`` environment variables unless ``saas_router`` is supplied.
+    """
     provider: SessionProvider
     if multi_session:
         if state_dir is not None:
@@ -450,9 +472,11 @@ def create_ui_server(
         provider = SingleSessionProvider(SandboxSession(state_dir=state_dir))
 
     try:
-        return TradeGateUIServer((host, port), provider=provider)
+        return TradeGateUIServer((host, port), provider=provider, saas_router=saas_router)
     except Exception:
         provider.close()
+        if saas_router is not None:
+            saas_router.close()
         raise
 
 
@@ -480,6 +504,7 @@ def run_ui_server(
         url = f"http://{bound_host}:{bound_port}"
         print(f"TradeGate Execution Firewall UI -> {url}")
         print(server.provider.describe())
+        print("Team workspace sign-in: " + ("enabled" if server.saas.enabled else "disabled (anonymous mode)"))
         print("Press Ctrl+C to stop.")
 
         def _handle_sigterm(_signum: int, _frame: object) -> None:

@@ -766,6 +766,7 @@ def test_ui_public_metadata(monkeypatch: pytest.MonkeyPatch, configured: str | N
         "User-agent: *",
         "Allow: /",
         "Disallow: /api/",
+        "Disallow: /auth/",
         "Disallow: /healthz",
         f"Sitemap: {canonical}/sitemap.xml",
     ]

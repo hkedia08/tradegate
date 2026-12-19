@@ -30,3 +30,32 @@ jobs:
         run: pytest
       - name: Run end-to-end demo
         run: tradegate demo
+
+  saas-postgres:
+    # Team workspace races (competing decisions, role changes, duplicate submits) on a throwaway Postgres.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: tgtest
+          POSTGRES_PASSWORD: tgtest
+          POSTGRES_DB: tgtest
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tgtest"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TRADEGATE_TEST_POSTGRES_URL: postgresql://tgtest:tgtest@localhost:5432/tgtest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install package with dev and saas extras (psycopg driver)
+        run: python -m pip install -e ".[dev,saas]"
+      - name: Run workspace tests against Postgres and SQLite
+        run: pytest tests/test_saas_concurrency.py tests/test_saas.py

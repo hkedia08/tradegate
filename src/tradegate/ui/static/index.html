@@ -25,6 +25,7 @@
 <script type="application/ld+json">{json_ld}</script>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111318'/%3E%3Cpath d='M16 5L7 9v7c0 6 3.8 10.6 9 12 5.2-1.4 9-6 9-12V9l-9-4z' fill='none' stroke='%23f5f5f7' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M12 16.5l2.8 2.8L20.5 13' fill='none' stroke='%2330d158' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/assets/styles.css">
+<link rel="stylesheet" href="/assets/workspace.css">
 </head>
 <body>
 <div class="shell">
@@ -51,6 +52,7 @@
       <div class="mode-switcher" role="tablist" aria-label="TradeGate workspace mode">
         <button type="button" id="modePreflightBtn" class="active" role="tab" aria-selected="true">Order Preflight</button>
         <button type="button" id="modeSandboxBtn" role="tab" aria-selected="false">Paper Sandbox</button>
+        <button type="button" id="modeWorkspaceBtn" role="tab" aria-selected="false">Team Workspace</button>
       </div>
 
       <!-- DYNAMIC ISLAND KILL SWITCH (Paper Sandbox Demo only) -->
@@ -62,6 +64,10 @@
     </div>
 
     <div class="topbar-right">
+      <button type="button" id="wsNotifBtn" class="ws-top-btn" hidden aria-haspopup="dialog" aria-label="Review notifications">
+        <span aria-hidden="true">&#128276;</span><span class="ws-badge" id="wsNotifCount" hidden>0</span>
+      </button>
+      <button type="button" id="wsAccountBtn" class="ws-top-btn" hidden aria-haspopup="dialog">Account</button>
       <button type="button" id="themeToggleBtn" title="Switch between Dark and Light appearance" aria-label="Toggle Light/Dark theme">Light</button>
       <button type="button" id="policyBtn" data-sandbox-only="1" hidden title="Change safety limits and blocked stocks">Rules</button>
       <button type="button" id="mcpBtn" title="Generate 1-line MCP proxy config + policy.yaml">CLI / MCP</button>
@@ -713,6 +719,14 @@
     </section>
   </main>
   </div>
+
+  <!-- TERTIARY VIEW: SIGNED-IN TEAM WORKSPACE (SERVER-SAVED, PAPER-ONLY GOVERNANCE RECORDS) -->
+  <section id="workspaceView" class="ws-view" aria-label="Team workspace" hidden>
+    <div class="ws-live" id="wsLive" role="status" aria-live="polite"></div>
+    <div id="wsRoot" class="ws-root">
+      <div class="ws-card ws-center"><p class="ws-muted">Loading team workspace&hellip;</p></div>
+    </div>
+  </section>
 </div>
 
 <!-- KILL SWITCH SHEET -->
@@ -882,6 +896,11 @@
   </div>
 </dialog>
 
+<!-- TEAM WORKSPACE: ACCOUNT, NOTIFICATIONS AND CONFIRMATION DIALOGS (rendered by workspace.js) -->
+<dialog id="wsAccountDialog" class="dlg-wide ws-dialog" aria-labelledby="wsAccountTitle"></dialog>
+<dialog id="wsNotifDialog" class="ws-dialog" aria-labelledby="wsNotifTitle"></dialog>
+<dialog id="wsConfirmDialog" class="ws-dialog" aria-labelledby="wsConfirmTitle"></dialog>
+
 <!-- PRO / EARLY ACCESS SHEET -->
 <dialog id="proDialog" class="dlg-wide">
   <div class="dlg-hdr">
@@ -931,5 +950,6 @@
 
 <script src="/assets/preflight.js" defer></script>
 <script src="/assets/app.js" defer></script>
+<script src="/assets/workspace.js" defer></script>
 </body>
 </html>
