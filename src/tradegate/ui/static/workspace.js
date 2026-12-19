@@ -1201,12 +1201,15 @@
 
     if (d.me.can_manage) {
       const role = h("select", { id: "wsInviteRole" }, ["member", "reviewer", "viewer"].map((r) => h("option", { value: r, text: ROLE_LABELS[r] })));
+      const email = d.me.can_email_invites ? h("input", { type: "email", maxlength: 254, autocomplete: "off" }) : null;
       const create = button("Create invite", { variant: "primary", small: true });
       create.addEventListener("click", () =>
         withBusy(create, async () => {
           try {
-            state.lastInvite = await api("POST", `/api/saas/workspaces/${d.workspace.id}/invites`, { role: role.value });
-            applyDetail(await api("GET", `/api/saas/workspaces/${d.workspace.id}`), "Invite created. Copy it now — it’s shown only once.");
+            const invitee = email?.value.trim();
+            state.lastInvite = await api("POST", `/api/saas/workspaces/${d.workspace.id}/invites`, { role: role.value, invitee_email: invitee });
+            const notice = !invitee ? "Invite created." : state.lastInvite.email_queued ? "Invite email queued." : "Email unavailable. Share the link privately.";
+            applyDetail(await api("GET", `/api/saas/workspaces/${d.workspace.id}`), `${notice} Copy it now — it’s shown only once.`);
           } catch (err) {
             announce(err.message);
           }
@@ -1264,6 +1267,7 @@
           { class: "ws-card", "aria-labelledby": "wsInviteTitle" },
           h("h2", { class: "ws-h3", id: "wsInviteTitle", text: "Invite people" }),
           h("p", { class: "ws-muted ws-small", text: "Invites are one-time codes. The person who redeems one is identified by their verified sign-in, not by email." }),
+          email && field("Invitee email (optional)", email, "Anyone who receives the link can use it once. Check the address before sending."),
           h("div", { class: "ws-actions ws-align-end" }, field("Role", role), create),
           inviteBox,
           invites,
@@ -1339,7 +1343,9 @@
       h("div", { class: "ws-row ws-space" }, h("h2", { class: "ws-h3", id: "wsAuditTitle", text: "Audit trail" }), verify),
       status,
       d.audit.events.length ? list : emptyState("No events yet"),
-      h("p", { class: "ws-muted ws-small", text: "Showing up to the latest 100 events. Export your data from Account for the full history." }),
+      h("p", { class: "ws-muted ws-small", text: d.me.full_audit_export
+        ? "Showing the latest 100 events. Account export includes the full SHA-256 chain."
+        : "Showing the latest 100 events. Team Pro includes a verifiable SHA-256 chain in account exports." }),
     );
   }
 
@@ -1512,6 +1518,25 @@
     if (!a) return;
     const name = h("input", { type: "text", maxlength: "60", value: a.display_name || "", placeholder: a.fallback_name, id: "wsAcctName" });
     const metrics = h("input", { type: "checkbox", id: "wsAcctMetrics", checked: a.preferences.metrics_opt_in });
+    const email = h("input", { type: "email", maxlength: 254, autocomplete: "email", value: a.preferences.notification_email || "" });
+    const alerts = h("input", { type: "checkbox", id: "wsAlerts", checked: a.preferences.email_alerts_enabled });
+    const billing = h("div", { class: "ws-actions" });
+    window.TradeGateBilling.render(billing, a);
+    const limits = a.billing.limits;
+    const test = button("Send test email", { small: true });
+    const delivery = h("div", { role: "status" });
+    test.addEventListener("click", () => withBusy(test, async () => {
+      if (!email.value.trim() || email.value.trim() !== state.account.preferences.notification_email) {
+        delivery.textContent = "Save your notification email first.";
+        return;
+      }
+      try {
+        await api("POST", "/api/saas/email/test");
+        delivery.textContent = "Test accepted for delivery. Check your inbox.";
+      } catch (err) {
+        delivery.textContent = err.message;
+      }
+    }));
     const defaultWs = h(
       "select",
       { id: "wsAcctDefault" },
@@ -1523,7 +1548,10 @@
     save.addEventListener("click", () =>
       withBusy(save, async () => {
         try {
-          await api("POST", "/api/saas/preferences", { display_name: name.value, metrics_opt_in: metrics.checked, default_workspace_id: defaultWs.value || null });
+          await api("POST", "/api/saas/preferences", {
+            display_name: name.value, metrics_opt_in: metrics.checked, default_workspace_id: defaultWs.value || null,
+            notification_email: email.value.trim() || null, email_alerts_enabled: alerts.checked,
+          });
           await refreshAccount();
           if (state.currentId) state.detail = await api("GET", `/api/saas/workspaces/${state.currentId}`);
           render();
@@ -1604,10 +1632,17 @@
           h("h3", { class: "ws-h3", text: "Profile & preferences" }),
           field("Display name", name, "Visible to members of your workspaces."),
           field("Open by default", defaultWs),
+          field("Notification email", email, "Private to you. Save before sending a test. Clear the address and turn off alerts to remove it."),
+          h("div", { class: "ws-check" }, alerts, h("label", { for: "wsAlerts", text: "Email me when another member needs a paper review in an eligible workspace." })),
+          a.email_enabled ? h("div", { class: "ws-actions" }, test, delivery) : h("p", { class: "ws-muted", text: "Email delivery is disabled on this server." }),
           h("div", { class: "ws-check" }, metrics, h("label", { for: "wsAcctMetrics", text: "Share usage signals: your active days (linked to an internal account ID, not your name or email) and per-day action totals not linked to you. Turning this off deletes your active-day records; unlinked totals remain." })),
           h("div", { class: "ws-actions" }, save),
           msg,
         ),
+        h("section", { class: "ws-stack-sm" },
+          h("h3", { class: "ws-h3", text: "Plan & billing" }), billing,
+          h("p", { class: "ws-small", text: `Ownership limits: ${limits.workspaces} workspace(s), ${limits.members} members and ${limits.profiles} profiles per workspace.` }),
+          h("a", { class: "ws-btn ws-btn-sm", href: "/pricing", text: "Compare plans" })),
         h("section", { class: "ws-stack-sm" }, h("h3", { class: "ws-h3", text: "Feedback" }), field("Type", fbCat), field("Message", fbText), h("div", { class: "ws-actions" }, fbSend), fbMsg),
         h(
           "section",
@@ -1620,6 +1655,7 @@
           "section",
           { class: "ws-stack-sm ws-danger" },
           h("h3", { class: "ws-h3", text: "Delete account" }),
+          a.billing.can_manage && h("p", { class: "ws-alert ws-alert-info", text: "Cancel renewal before deleting. Removing your account does not cancel external billing." }),
           h("p", { class: "ws-small", text: "Removes your account, sessions, preferences, notifications, feedback and usage signals. Workspaces only you belong to are deleted; you leave shared ones." }),
           field("Type DELETE to confirm", delInput),
           h("div", { class: "ws-actions" }, delBtn),

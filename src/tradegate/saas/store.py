@@ -24,6 +24,8 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 
 from . import db
+from .billing import Billing, BillingConfig
+from .email import Mailer, address
 from .errors import AuthRequiredError, ConflictError, ForbiddenError, NotFoundError, Principal, SaasError
 from .evaluation import (
     MAX_NOTIONAL,
@@ -50,9 +52,6 @@ METRIC_ACTIONS = frozenset(
 CURRENCIES = ("USD", "EUR", "GBP", "INR", "JPY", "CAD", "AUD", "SGD", "CHF", "HKD")
 GENESIS_HASH = "0" * 64
 INVITE_TTL_SECONDS = 7 * 24 * 3600
-MAX_OWNED_WORKSPACES = 20
-MAX_MEMBERS = 100
-MAX_PROFILES = 50
 MAX_ACTIVE_INVITES = 25
 LIST_LIMIT = 100
 _IDEM_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
@@ -106,10 +105,22 @@ def _audit_digest(prev_hash: str, record: dict[str, Any]) -> str:
 class SaasStore:
     """Transactional domain service. ``clock`` returns epoch seconds and is injectable for tests."""
 
-    def __init__(self, engine: Engine, *, product: str, clock: Callable[[], float] = time.time) -> None:
+    def __init__(
+        self,
+        engine: Engine,
+        *,
+        product: str,
+        clock: Callable[[], float] = time.time,
+        billing: Billing | None = None,
+        mailer: Mailer | None = None,
+        origin: str = "",
+    ) -> None:
         self.engine = engine
         self.product = product
         self._clock = clock
+        self.billing = billing or Billing(engine, BillingConfig(), origin, clock=clock)
+        self.mailer = mailer
+        self.origin = origin
 
     def now(self) -> int:
         return int(self._clock())
@@ -256,6 +267,7 @@ class SaasStore:
         with self.engine.connect() as conn:
             user = conn.execute(select(db.users).where(db.users.c.id == principal.user_id)).first()
             prefs = conn.execute(select(db.preferences).where(db.preferences.c.user_id == principal.user_id)).first()
+            billing = self.billing.summary(conn, principal.user_id)
             unread = conn.execute(
                 select(func.count())
                 .select_from(db.notifications)
@@ -275,7 +287,11 @@ class SaasStore:
             "display_name": user.display_name,
             "fallback_name": f"Member {user.id[:6]}",
             "member_since": user.created_at,
+            "billing": billing,
+            "email_enabled": self.mailer is not None,
             "preferences": {
+                "notification_email": prefs.notification_email if prefs else None,
+                "email_alerts_enabled": bool(prefs and prefs.email_alerts_enabled),
                 "metrics_opt_in": bool(prefs.metrics_opt_in) if prefs else False,
                 "onboarding_done": bool(prefs.onboarding_done) if prefs else False,
                 "default_workspace_id": prefs.default_workspace_id if prefs else None,
@@ -284,12 +300,22 @@ class SaasStore:
         }
 
     def update_preferences(self, principal: Principal, payload: dict[str, Any]) -> dict[str, Any]:
-        allowed = {"display_name", "metrics_opt_in", "onboarding_done", "default_workspace_id"}
+        allowed = {
+            "display_name",
+            "metrics_opt_in",
+            "onboarding_done",
+            "default_workspace_id",
+            "notification_email",
+            "email_alerts_enabled",
+        }
         unknown = set(payload) - allowed
         if unknown:
             raise SaasError(f"unknown preference: {sorted(unknown)[0]}")
         prefs: dict[str, Any] = {}
-        for key in ("metrics_opt_in", "onboarding_done"):
+        if "notification_email" in payload:
+            value = payload["notification_email"]
+            prefs["notification_email"] = None if value in ("", None) else address(value)
+        for key in ("metrics_opt_in", "onboarding_done", "email_alerts_enabled"):
             if key in payload:
                 if not isinstance(payload[key], bool):
                     raise SaasError(f"{key} must be true or false")
@@ -297,9 +323,13 @@ class SaasStore:
         with self.engine.begin() as conn:
             # Lock the consent row first (before any other row) so an in-flight record_activity holding a
             # shared lock on it commits before we read/clear, and none can start until we commit.
-            conn.execute(
-                select(db.preferences.c.user_id).where(db.preferences.c.user_id == principal.user_id).with_for_update()
-            )
+            current = conn.execute(
+                select(db.preferences).where(db.preferences.c.user_id == principal.user_id).with_for_update()
+            ).one()
+            if prefs.get("email_alerts_enabled", current.email_alerts_enabled) and not prefs.get(
+                "notification_email", current.notification_email
+            ):
+                raise SaasError("Save a notification email to enable review alerts.")
             if "display_name" in payload:
                 name = _clean_text(payload["display_name"], field="display_name", max_len=60, required=False)
                 conn.execute(
@@ -514,6 +544,36 @@ class SaasStore:
                 )
         return out
 
+    def _check_ownership_limit(self, conn: Connection, user_id: str) -> None:
+        # Lock a stable per-account row: two creates (or promotions in different workspaces) must not race.
+        conn.execute(
+            select(db.preferences.c.user_id).where(db.preferences.c.user_id == user_id).with_for_update()
+        ).one()
+        limit = self.billing.limits(self.billing.pro(conn, [user_id]))["workspaces"]
+        owned = conn.execute(
+            select(func.count())
+            .select_from(db.memberships)
+            .where(
+                db.memberships.c.user_id == user_id,
+                db.memberships.c.role == "owner",
+                db.memberships.c.status == "active",
+            )
+        ).scalar_one()
+        if owned >= limit:
+            raise ConflictError(f"This account can own at most {limit} workspace(s).")
+
+    def _premium_workspace(self, conn: Connection, workspace_id: str) -> bool:
+        if not self.billing.config.requested:
+            return True
+        owners = conn.execute(
+            select(db.memberships.c.user_id).where(
+                db.memberships.c.workspace_id == workspace_id,
+                db.memberships.c.role == "owner",
+                db.memberships.c.status == "active",
+            )
+        ).scalars()
+        return self.billing.pro(conn, list(owners))
+
     def create_workspace(self, principal: Principal, payload: dict[str, Any]) -> dict[str, Any]:
         name = _clean_text(payload.get("name"), field="name", max_len=80)
         currency = str(payload.get("currency") or "USD").upper()
@@ -522,17 +582,7 @@ class SaasStore:
         now = self.now()
         ws_id = _new_id()
         with self.engine.begin() as conn:
-            owned = conn.execute(
-                select(func.count())
-                .select_from(db.memberships)
-                .where(
-                    db.memberships.c.user_id == principal.user_id,
-                    db.memberships.c.role == "owner",
-                    db.memberships.c.status == "active",
-                )
-            ).scalar()
-            if int(owned or 0) >= MAX_OWNED_WORKSPACES:
-                raise ConflictError(f"you can own at most {MAX_OWNED_WORKSPACES} workspaces")
+            self._check_ownership_limit(conn, principal.user_id)
             conn.execute(
                 insert(db.workspaces).values(
                     id=ws_id,
@@ -729,6 +779,7 @@ class SaasStore:
                     }
                 )
         chain = self._verify_chain(conn, ws_id)
+        premium = self._premium_workspace(conn, ws_id)
         return {
             "workspace": {
                 "id": ws.id,
@@ -744,6 +795,8 @@ class SaasStore:
                 "can_manage": is_owner,
                 "can_review": me.role in REVIEW_ROLES,
                 "can_submit": me.role in SUBMIT_ROLES,
+                "can_email_invites": is_owner and premium and self.mailer is not None,
+                "full_audit_export": premium,
             },
             "members": members_out,
             "profiles": profiles_out,
@@ -761,6 +814,11 @@ class SaasStore:
                         "details": json.loads(a.details),
                         "created_at": a.created_at,
                         "hash": a.hash,
+                        **(
+                            {"actor_id": a.actor_id, "prev_hash": a.prev_hash, "workspace_id": ws_id}
+                            if full and premium
+                            else {}
+                        ),
                     }
                     for a in audit_rows
                 ],
@@ -808,11 +866,16 @@ class SaasStore:
         if role not in INVITABLE_ROLES:
             raise SaasError("role must be one of: " + ", ".join(INVITABLE_ROLES))
         code = secrets.token_urlsafe(24)
+        recipient = payload.get("invitee_email")
+        if recipient not in ("", None):
+            recipient = address(recipient)
         now = self.now()
         invite_id = _new_id()
         with self.engine.begin() as conn:
             me = self._member(conn, principal, workspace_id, lock=True)
             self._require(me, {"owner"}, "invite people")
+            if recipient and not self._premium_workspace(conn, workspace_id):
+                raise ForbiddenError("Email invitations require a Team Pro workspace.")
             active = conn.execute(
                 select(func.count())
                 .select_from(db.invites)
@@ -837,7 +900,21 @@ class SaasStore:
                 )
             )
             self._audit(conn, workspace_id, principal.user_id, "invite_created", {"invite_id": invite_id, "role": role})
-        return {"invite_id": invite_id, "code": code, "role": role, "expires_at": now + INVITE_TTL_SECONDS}
+        queued = False
+        if recipient and self.mailer:
+            queued = self.mailer.enqueue(
+                recipient,
+                "TradeGate workspace invitation",
+                f"You were invited to a paper-only workspace as a {role}. This private link works once for 7 days:"
+                f"\n\n{self.origin}/?invite={code}#workspace\n\nIf unexpected, ignore this invitation.",
+            )
+        return {
+            "invite_id": invite_id,
+            "code": code,
+            "role": role,
+            "expires_at": now + INVITE_TTL_SECONDS,
+            "email_queued": queued,
+        }
 
     def revoke_invite(self, principal: Principal, workspace_id: str, invite_id: str) -> dict[str, Any]:
         workspace_id = _check_id(workspace_id, "workspace")
@@ -890,7 +967,7 @@ class SaasStore:
                 .select_from(db.memberships)
                 .where(db.memberships.c.workspace_id == inv.workspace_id, db.memberships.c.status == "active")
             ).scalar()
-            if int(members or 0) >= MAX_MEMBERS:
+            if int(members or 0) >= self.billing.limits(self._premium_workspace(conn, inv.workspace_id))["members"]:
                 raise ConflictError("workspace member limit reached")
             claimed = conn.execute(
                 update(db.invites).where(db.invites.c.id == inv.id, db.invites.c.used_at.is_(None)).values(used_at=now)
@@ -952,6 +1029,8 @@ class SaasStore:
                 raise ConflictError("member access is revoked; send a new invite instead")
             if target.role == role:
                 return self._detail(conn, principal, me, full=False)
+            if role == "owner":
+                self._check_ownership_limit(conn, target.user_id)
             if target.role == "owner" and self._active_owner_count(conn, workspace_id) <= 1:
                 raise ConflictError("a workspace must keep at least one owner")
             conn.execute(
@@ -1154,8 +1233,9 @@ class SaasStore:
                     .select_from(db.agent_profiles)
                     .where(db.agent_profiles.c.workspace_id == workspace_id)
                 ).scalar()
-                if int(count or 0) >= MAX_PROFILES:
-                    raise ConflictError(f"a workspace can have at most {MAX_PROFILES} agent profiles")
+                limit = self.billing.limits(self._premium_workspace(conn, workspace_id))["profiles"]
+                if int(count or 0) >= limit:
+                    raise ConflictError(f"a workspace can have at most {limit} agent profiles")
                 profile_id = _new_id()
                 conn.execute(
                     insert(db.agent_profiles).values(
@@ -1381,18 +1461,43 @@ class SaasStore:
                     "policy_fingerprint": evaluation["policy_fingerprint"],
                 },
             )
+            recipients: list[str] = []
             if status == "pending":
-                reviewers = conn.execute(
-                    select(db.memberships.c.user_id).where(
-                        db.memberships.c.workspace_id == workspace_id,
-                        db.memberships.c.status == "active",
-                        db.memberships.c.role.in_(REVIEW_ROLES),
-                        db.memberships.c.user_id != principal.user_id,
+                reviewers = (
+                    conn.execute(
+                        select(db.memberships.c.user_id).where(
+                            db.memberships.c.workspace_id == workspace_id,
+                            db.memberships.c.status == "active",
+                            db.memberships.c.role.in_(REVIEW_ROLES),
+                            db.memberships.c.user_id != principal.user_id,
+                        )
                     )
-                ).scalars()
+                    .scalars()
+                    .all()
+                )
                 self._notify(conn, workspace_id, reviewers, "review_requested", proposal_id)
+                if self.mailer and reviewers and self._premium_workspace(conn, workspace_id):
+                    recipients = list(
+                        conn.execute(
+                            select(db.preferences.c.notification_email)
+                            .where(
+                                db.preferences.c.user_id.in_(reviewers),
+                                db.preferences.c.email_alerts_enabled.is_(True),
+                                db.preferences.c.notification_email.is_not(None),
+                            )
+                            .distinct()
+                        ).scalars()
+                    )
             self.record_activity(conn, principal.user_id, "proposal_submitted")
             detail = self._detail(conn, principal, me, full=False)
+        if self.mailer:
+            for recipient in recipients:
+                self.mailer.enqueue(
+                    recipient,
+                    "TradeGate review requested",
+                    f"A paper proposal needs review. Open your notifications at {self.origin}/#workspace"
+                    "\n\nTurn off review emails in Account settings.",
+                )
         return {"proposal_id": proposal_id, "replayed": False, "workspace": detail}
 
     def decide_proposal(
@@ -1625,6 +1730,7 @@ class SaasStore:
             "exported_at": self.now(),
             "identity": {"issuer": user.issuer, "subject": user.subject},
             "account": account,
+            "billing": account["billing"],
             "sessions": [dict(s._mapping) for s in sessions],
             "workspaces": workspaces_out,
             "feedback": [dict(f._mapping) for f in fb],
@@ -1719,7 +1825,14 @@ class SaasStore:
                 .where(db.deletion_receipts.c.deleted_by == principal.user_id)
                 .values(deleted_by=None)
             )
-            for table in (db.auth_sessions, db.notifications, db.activity_days, db.feedback, db.preferences):
+            for table in (
+                db.auth_sessions,
+                db.notifications,
+                db.activity_days,
+                db.feedback,
+                db.preferences,
+                db.subscriptions,
+            ):
                 conn.execute(delete(table).where(table.c.user_id == principal.user_id))
             conn.execute(delete(db.memberships).where(db.memberships.c.user_id == principal.user_id))
             conn.execute(delete(db.users).where(db.users.c.id == principal.user_id))

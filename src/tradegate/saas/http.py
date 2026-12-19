@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 import json
 import logging
+import os
 import re
 import secrets
 import threading
@@ -75,6 +76,11 @@ _GET_ROUTES: list[tuple[re.Pattern[str], Handler]] = [
 ]
 
 _POST_ROUTES: list[tuple[re.Pattern[str], Handler]] = [
+    (
+        re.compile(r"^/api/saas/billing/(checkout|portal|cancel)$"),
+        lambda s, p, _b, a: (200, s.store.billing.action(p.user_id, a[0])),
+    ),
+    (re.compile(r"^/api/saas/email/test$"), lambda s, p, _b, _a: s.test_email(p)),
     (re.compile(r"^/api/saas/preferences$"), lambda s, p, b, _a: (200, s.store.update_preferences(p, b))),
     (re.compile(r"^/api/saas/feedback$"), lambda s, p, b, _a: (201, s.store.submit_feedback(p, b))),
     (re.compile(r"^/api/saas/workspaces$"), lambda s, p, b, _a: (201, s.store.create_workspace(p, b))),
@@ -150,6 +156,7 @@ class SaasService:
         self.store = store
         self.oidc = oidc
         self._login_limiter = _RateLimiter(limit=30, window=60.0)
+        self._test_limiter = _RateLimiter(limit=3, window=3600.0)
 
     @classmethod
     def create(
@@ -158,16 +165,24 @@ class SaasService:
         *,
         transport: Any | None = None,
         clock: Callable[[], float] = time.time,
+        env: Mapping[str, str] | None = None,
     ) -> SaasService:
+        from .billing import Billing, BillingConfig
         from .db import create_db_engine, migrate
+        from .email import EmailConfig, Mailer
         from .oidc import OIDCClient
         from .store import SaasStore
 
         engine = create_db_engine(config.database_url)
         migrate(engine)
-        return cls(
-            config, SaasStore(engine, product=config.product, clock=clock), OIDCClient(config, transport=transport)
+        source = os.environ if env is None else env
+        billing = Billing(engine, BillingConfig.load(source), config.public_origin, clock=clock, transport=transport)
+        email = EmailConfig.load(source)
+        mailer = Mailer(email, transport=transport, clock=clock) if email else None
+        store = SaasStore(
+            engine, product=config.product, clock=clock, billing=billing, mailer=mailer, origin=config.public_origin
         )
+        return cls(config, store, OIDCClient(config, transport=transport))
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> SaasService | None:
@@ -178,7 +193,7 @@ class SaasService:
         if config is None:
             return None
         try:
-            return cls.create(config)
+            return cls.create(config, env=env)
         except ImportError:
             logger.warning("Sign-in stays disabled; install the optional extra: pip install 'tradegate-firewall[saas]'")
             return None
@@ -188,7 +203,23 @@ class SaasService:
             return None
 
     def close(self) -> None:
+        if self.store.mailer:
+            self.store.mailer.close()
         self.store.engine.dispose()
+
+    def test_email(self, principal: Principal) -> tuple[int, dict[str, Any]]:
+        if not self.store.mailer:
+            return 503, {"error": "Email delivery is disabled."}
+        recipient = self.store.account(principal)["preferences"]["notification_email"]
+        if not recipient:
+            raise SaasError("Save a notification email first.")
+        if not self._test_limiter.allow(principal.user_id):
+            return 429, {"error": "Email test limit reached. Try again in an hour."}
+        if not self.store.mailer.send(
+            recipient, "TradeGate delivery test", "This is a delivery test from TradeGate. No action is required."
+        ):
+            return 502, {"error": "The email provider did not accept the test message."}
+        return 200, {"ok": True}
 
     def revoke_all(self, principal: Principal) -> dict[str, Any]:
         return {"ok": True, "revoked_sessions": self.store.revoke_all_sessions(principal)}
@@ -285,7 +316,7 @@ class SaasRouter:
         origin = handler.headers.get("Origin")
         return origin is not None and hmac.compare_digest(origin, self.service.config.public_origin)
 
-    def _read_body(self, handler: TradeGateUIHandler) -> dict[str, Any]:
+    def _raw_body(self, handler: TradeGateUIHandler, limit: int) -> bytes:
         if handler.headers.get_content_type() != "application/json":
             raise SaasError("expected application/json")
         try:
@@ -293,14 +324,20 @@ class SaasRouter:
         except ValueError as exc:
             raise SaasError("invalid Content-Length") from exc
         if length <= 0:
-            return {}
+            return b""
         handler._saas_body_read = True  # type: ignore[attr-defined]
-        if length > MAX_SAAS_BODY:
+        if length > limit:
             _drain(handler, length)
             handler.close_connection = True
             raise SaasError("request body too large")
+        return handler.rfile.read(length)
+
+    def _read_body(self, handler: TradeGateUIHandler) -> dict[str, Any]:
+        raw = self._raw_body(handler, MAX_SAAS_BODY)
+        if not raw:
+            return {}
         try:
-            data = json.loads(handler.rfile.read(length).decode("utf-8"))
+            data = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
             raise SaasError("invalid JSON body") from exc
         if not isinstance(data, dict):
@@ -314,7 +351,7 @@ class SaasRouter:
         if path == "/api/account" and method == "GET":
             self._account(handler)
             return True
-        if not path.startswith(("/auth/", "/api/saas/")):
+        if not path.startswith(("/auth/", "/api/saas/", "/api/billing/webhook/")):
             return False
         handler._saas_body_read = False  # type: ignore[attr-defined]
         try:
@@ -329,7 +366,12 @@ class SaasRouter:
             self._error(handler, HTTPStatus.NOT_FOUND, "disabled", "sign-in is not enabled on this deployment")
             return
         try:
-            if path == "/auth/login" and method == "GET":
+            if path.startswith("/api/billing/webhook/") and method == "POST":
+                provider = path.removeprefix("/api/billing/webhook/")
+                body = self._raw_body(handler, _DRAIN_LIMIT)
+                result = self.service.store.billing.webhook(provider, handler.headers, body)
+                self._json(handler, 200, result)
+            elif path == "/auth/login" and method == "GET":
                 self._login(handler)
             elif path == "/auth/callback" and method == "GET":
                 self._callback(handler, parse_qs(parts.query))
@@ -339,6 +381,8 @@ class SaasRouter:
                 self._export(handler)
             else:
                 self._api(handler, method, path)
+        except SaasError as exc:
+            self._error(handler, exc.status, exc.code, exc.message)
         except Exception as exc:  # fail closed without echoing internals, SQL parameters or tokens
             logger.error("workspace request failed (%s)", type(exc).__name__)
             self._error(handler, HTTPStatus.INTERNAL_SERVER_ERROR, "internal_error", "internal error")
@@ -347,6 +391,12 @@ class SaasRouter:
         if self.service is None:
             self._json(handler, HTTPStatus.OK, {"enabled": False, "authenticated": False})
             return
+        guest = {
+            "enabled": True,
+            "authenticated": False,
+            "login_url": "/auth/login",
+            "billing": self.service.store.billing.summary(),
+        }
         try:
             principal = self._principal(handler)
             if principal is None:
@@ -354,13 +404,13 @@ class SaasRouter:
                 self._json(
                     handler,
                     HTTPStatus.OK,
-                    {"enabled": True, "authenticated": False, "login_url": "/auth/login"},
+                    guest,
                     cookies=cookies,
                 )
                 return
             account = self.service.store.account(principal)
         except AuthRequiredError:
-            self._json(handler, HTTPStatus.OK, {"enabled": True, "authenticated": False, "login_url": "/auth/login"})
+            self._json(handler, HTTPStatus.OK, guest)
             return
         except Exception as exc:
             logger.error("account lookup failed (%s)", type(exc).__name__)

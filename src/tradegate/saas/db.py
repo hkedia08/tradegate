@@ -21,6 +21,7 @@ from sqlalchemy import (
     UniqueConstraint,
     create_engine,
     event,
+    inspect,
     select,
     text,
 )
@@ -55,6 +56,8 @@ preferences = Table(
     Column("metrics_opt_in", Boolean, nullable=False, default=False),
     Column("onboarding_done", Boolean, nullable=False, default=False),
     Column("default_workspace_id", String(32), nullable=True),
+    Column("notification_email", String(254)),
+    Column("email_alerts_enabled", Boolean, nullable=False, server_default=text("false")),
     Column("updated_at", BigInteger, nullable=False),
 )
 
@@ -241,12 +244,50 @@ feedback = Table(
 
 _V1_TABLES = [t for t in metadata.sorted_tables if t is not schema_migrations]
 
+subscriptions = Table(
+    "tg_subscriptions",
+    metadata,
+    Column("user_id", String(32), ForeignKey("tg_users.id", ondelete="CASCADE"), primary_key=True),
+    Column("provider", String(16), primary_key=True),
+    Column("checkout_ref", String(32), unique=True, nullable=False),
+    Column("checkout_url", Text),
+    Column("customer_id", String(128)),
+    Column("subscription_id", String(128)),
+    Column("price_id", String(128), nullable=False),
+    Column("status", String(32), nullable=False),
+    Column("current_period_end", BigInteger),
+    Column("cancel_at_period_end", Boolean, nullable=False, default=False),
+    Column("event_at", BigInteger, nullable=False, default=0),
+    Column("checkout_at", BigInteger, nullable=False),
+    UniqueConstraint("provider", "subscription_id", name="uq_tg_provider_subscription"),
+)
+
+billing_events = Table(
+    "tg_billing_events",
+    metadata,
+    Column("provider", String(16), primary_key=True),
+    Column("event_id", String(255), primary_key=True),
+    Column("received_at", BigInteger, nullable=False),
+)
+
 
 def _migration_v1(conn: Connection) -> None:
     metadata.create_all(conn, tables=_V1_TABLES)
 
 
-MIGRATIONS: tuple[tuple[int, Callable[[Connection], None]], ...] = ((1, _migration_v1),)
+def _migration_v2(conn: Connection) -> None:
+    # Fresh installs already have the latest preference columns; upgrade existing v1 rows in place.
+    columns = {column["name"] for column in inspect(conn).get_columns(preferences.name)}
+    if "notification_email" not in columns:
+        conn.exec_driver_sql("ALTER TABLE tg_preferences ADD COLUMN notification_email VARCHAR(254)")
+    if "email_alerts_enabled" not in columns:
+        conn.exec_driver_sql(
+            "ALTER TABLE tg_preferences ADD COLUMN email_alerts_enabled BOOLEAN NOT NULL DEFAULT false"
+        )
+    metadata.create_all(conn, tables=[subscriptions, billing_events])
+
+
+MIGRATIONS: tuple[tuple[int, Callable[[Connection], None]], ...] = ((1, _migration_v1), (2, _migration_v2))
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 
 

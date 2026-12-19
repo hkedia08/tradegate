@@ -17,8 +17,11 @@ pytest.importorskip("authlib")
 sync_api = pytest.importorskip("playwright.sync_api")
 
 from fake_oidc import FakeOIDCProvider  # noqa: E402
+from tradegate.saas import db  # noqa: E402
+from tradegate.saas.billing import BillingConfig  # noqa: E402
 from tradegate.saas.config import SaasConfig  # noqa: E402
 from tradegate.saas.http import SaasRouter, SaasService  # noqa: E402
+from tradegate.saas.oidc import http_lib  # noqa: E402
 from tradegate.ui import create_ui_server  # noqa: E402
 
 expect = sync_api.expect
@@ -38,7 +41,8 @@ def live(tmp_path: Path) -> Iterator[dict[str, Any]]:
             client_secret="ui-secret-value",
             public_origin=base,
             database_url=f"sqlite:///{(tmp_path / 'ui.sqlite3').as_posix()}",
-        )
+        ),
+        env={},
     )
     server.saas = SaasRouter(service)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -50,7 +54,7 @@ def live(tmp_path: Path) -> Iterator[dict[str, Any]]:
             except Exception as exc:  # pragma: no cover - environment dependent
                 pytest.skip(f"Chromium unavailable: {type(exc).__name__}")
             try:
-                yield {"base": base, "provider": provider, "browser": browser}
+                yield {"base": base, "provider": provider, "browser": browser, "service": service}
             finally:
                 browser.close()
     finally:
@@ -72,6 +76,87 @@ def _onboard(page: Any, name: str) -> None:
     page.get_by_label("Display name").fill(name)
     page.get_by_role("button", name="Save and continue").click()
     expect(page.get_by_role("heading", name="Welcome — set up in under a minute")).to_have_count(0)
+
+
+@pytest.mark.parametrize("width", [390, 1366])
+def test_public_pages_and_account_preferences(live: dict[str, Any], width: int) -> None:
+    ctx = live["browser"].new_context(viewport={"width": width, "height": 900}, color_scheme="light")
+    page = ctx.new_page()
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.goto(live["base"])
+    for path in ("pricing", "terms", "privacy"):
+        page.locator(f'footer a[href="/{path}"]').click()
+        expect(page.get_by_role("heading", level=1)).to_be_visible()
+        if path == "pricing":
+            expect(page.get_by_text("Team Pro billing coming soon", exact=False)).to_be_visible()
+            expect(page.get_by_role("button", name="Upgrade", exact=False)).to_have_count(0)
+        for mode in ("light", "dark"):
+            expect(page.locator("html")).to_have_attribute("data-theme", mode)
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.locator("#theme").click()
+        page.get_by_text("Back to TradeGate").click()
+    page.locator("#modeWorkspaceBtn").click()
+    _sign_in(page, live["provider"], "prefs")
+    _onboard(page, "Taylor")
+    page.locator("#wsAccountBtn").click()
+    expect(page.get_by_role("heading", name="Plan & billing")).to_be_visible()
+    page.get_by_label("Notification email", exact=True).fill("owner@example.com")
+    page.get_by_label("Email me when", exact=False).check()
+    page.get_by_role("button", name="Save preferences").click()
+    expect(page.get_by_text("Saved. Preferences sync", exact=False)).to_be_visible()
+    page.reload()
+    page.locator("#wsAccountBtn").click()
+    expect(page.get_by_label("Notification email", exact=True)).to_have_value("owner@example.com")
+    expect(page.locator("#wsAlerts")).to_be_checked()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert not errors
+    ctx.close()
+
+
+def test_pricing_and_account_use_authenticated_billing_actions(live: dict[str, Any]) -> None:
+    store = live["service"].store
+    store.billing.config = BillingConfig(True, "stripe", "sk_test", "whsec_fixture", "price_test")
+    calls = []
+
+    def provider(request: Any) -> Any:
+        calls.append(request.url.path)
+        return http_lib.Response(200, json={"url": f"https://pay.example{request.url.path}"})
+
+    store.billing.transport = http_lib.MockTransport(provider)
+    ctx = live["browser"].new_context(viewport={"width": 390, "height": 900})
+    page = ctx.new_page()
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.route(
+        "https://pay.example/**", lambda route: route.fulfill(body="Provider fixture", content_type="text/plain")
+    )
+    page.goto(live["base"] + "/pricing")
+    expect(page.get_by_role("link", name="Sign in to upgrade or manage billing")).to_be_visible()
+    page.goto(live["base"] + "/#workspace")
+    _sign_in(page, live["provider"], "subscriber")
+    _onboard(page, "Subscriber")
+    page.goto(live["base"] + "/pricing")
+    page.get_by_role("button", name="Upgrade to Team Pro").click()
+    page.wait_for_url("https://pay.example/v1/checkout/sessions")
+    with store.engine.begin() as conn:
+        conn.execute(
+            db.subscriptions.update().values(
+                status="active",
+                customer_id="cus_fixture",
+                subscription_id="sub_fixture",
+                current_period_end=store.now() + 86400,
+            )
+        )
+    page.goto(live["base"] + "/#workspace")
+    page.locator("#wsAccountBtn").click()
+    expect(page.get_by_text("Team Pro · stripe · active", exact=False)).to_be_visible()
+    expect(page.get_by_role("button", name="Cancel at period end")).to_be_visible()
+    page.get_by_role("button", name="Manage billing").click()
+    page.wait_for_url("https://pay.example/v1/billing_portal/sessions")
+    assert calls == ["/v1/checkout/sessions", "/v1/billing_portal/sessions"]
+    assert not errors
+    ctx.close()
 
 
 def test_two_person_paper_review_flow_in_browser(live: dict[str, Any]) -> None:

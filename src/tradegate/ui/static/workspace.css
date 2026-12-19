@@ -1,6 +1,7 @@
 /* TradeGate Team Workspace — teal, accessible, mobile-first. Uses the shared design tokens from styles.css. */
 
 .ws-view {
+  overflow-y: auto;
   padding: 20px clamp(12px, 3vw, 32px) 48px;
   max-width: 1280px;
   margin: 0 auto;
@@ -396,6 +397,8 @@
 }
 
 .ws-view input[type="text"],
+.ws-view input[type="email"],
+.ws-dialog input[type="email"],
 .ws-view input[type="number"],
 .ws-view select,
 .ws-view textarea,

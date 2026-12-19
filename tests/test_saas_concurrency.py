@@ -6,6 +6,9 @@ dropped before and after each test, so never point it at a database holding real
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
 import os
 import threading
 import time
@@ -22,6 +25,7 @@ pytest.importorskip("sqlalchemy")
 from sqlalchemy import delete, select, update
 
 from tradegate.saas import db
+from tradegate.saas.billing import BillingConfig
 from tradegate.saas.errors import ConflictError, Principal, SaasError
 from tradegate.saas.store import SaasStore
 
@@ -331,6 +335,111 @@ def test_persisted_state_survives_new_engine(store: SaasStore) -> None:
         assert _status(fresh, t, pid) == "approved"
         assert fresh.verify_audit(t["owner"], t["ws"])["ok"] is True
         with fresh.engine.connect() as conn:
-            assert conn.execute(select(db.schema_migrations.c.version)).scalars().all() == [db.SCHEMA_VERSION]
+            assert sorted(conn.execute(select(db.schema_migrations.c.version)).scalars()) == [1, db.SCHEMA_VERSION]
     finally:
         fresh.engine.dispose()
+
+
+def test_v1_to_v2_keeps_existing_preferences(store: SaasStore) -> None:
+    person = _user(store, "upgrade")
+    store.update_preferences(person, {"metrics_opt_in": True})
+    with store.engine.begin() as conn:
+        db.subscriptions.drop(conn)
+        db.billing_events.drop(conn)
+        conn.exec_driver_sql("ALTER TABLE tg_preferences DROP COLUMN notification_email")
+        conn.exec_driver_sql("ALTER TABLE tg_preferences DROP COLUMN email_alerts_enabled")
+        conn.execute(delete(db.schema_migrations).where(db.schema_migrations.c.version == 2))
+    for _ in range(2):
+        assert db.migrate(store.engine) == 2
+    prefs = store.account(person)["preferences"]
+    assert prefs["metrics_opt_in"] and prefs["notification_email"] is None and not prefs["email_alerts_enabled"]
+    with store.engine.connect() as conn:
+        assert not conn.execute(select(db.subscriptions)).first()
+        assert not conn.execute(select(db.billing_events)).first()
+
+
+def test_concurrent_free_limits_and_signed_billing_event(store: SaasStore) -> None:
+    user = _user(store, "subscriber")
+    billing = store.billing
+    billing.config = BillingConfig(True, "stripe", "sk_test", "whsec_fixture", "price_test")
+    results = _race(*[lambda: store.create_workspace(user, {"name": "Only one"})] * 3)
+    assert sum(isinstance(v, ConflictError) for v in results) == 2
+    assert len(store.list_workspaces(user)) == 1
+    now = store.now()
+    with store.engine.begin() as conn:
+        conn.execute(
+            db.subscriptions.insert().values(
+                user_id=user.user_id,
+                provider="stripe",
+                checkout_ref="ref",
+                price_id="price_test",
+                status="pending",
+                checkout_at=now,
+            )
+        )
+    body = json.dumps(
+        {
+            "type": "customer.subscription.created",
+            "id": "evt_01",
+            "created": now,
+            "data": {
+                "object": {
+                    "id": "sub_01",
+                    "status": "active",
+                    "metadata": {"tradegate_ref": "ref"},
+                    "items": {"data": [{"price": {"id": "price_test"}}]},
+                    "current_period_end": now + 86400,
+                }
+            },
+        }
+    ).encode()
+    mac = hmac.new(b"whsec_fixture", f"{now}.".encode() + body, hashlib.sha256).hexdigest()
+    headers = {"Stripe-Signature": f"t={now},v1={mac}"}
+    results = _race(*[lambda: billing.webhook("stripe", headers, body)] * 4)
+    assert results.count({"duplicate": True}) == 3
+    assert results.count({"ok": True}) == 1
+    assert store.account(user)["billing"]["plan"] == "pro"
+    store.create_workspace(user, {"name": "Second"})
+
+
+@pytest.mark.parametrize(("pro", "workspaces", "members", "profiles"), [(False, 1, 3, 2), (True, 20, 50, 25)])
+def test_enforce_plan_limits(store: SaasStore, pro: bool, workspaces: int, members: int, profiles: int) -> None:
+    owner = _user(store, "owner")
+    store.billing.config = BillingConfig(True, "stripe", "sk_test", "whsec_test", "price_test")
+    if pro:
+        with store.engine.begin() as conn:
+            conn.execute(
+                db.subscriptions.insert().values(
+                    user_id=owner.user_id,
+                    provider="stripe",
+                    subscription_id="sub_1",
+                    checkout_ref="ref",
+                    price_id="price_test",
+                    status="active",
+                    checkout_at=store.now(),
+                    current_period_end=store.now() + 86400,
+                )
+            )
+    ws_id = store.create_workspace(owner, {"name": "Primary"})["workspace"]["id"]
+    for i in range(1, workspaces):
+        store.create_workspace(owner, {"name": f"Workspace {i}"})
+    with pytest.raises(ConflictError):
+        store.create_workspace(owner, {"name": "Over limit"})
+    for i in range(profiles):
+        _profile(store, owner, ws_id, f"Profile-{i}")
+    with pytest.raises(ConflictError):
+        _profile(store, owner, ws_id, "Extra")
+    for i in range(1, members):
+        _join(store, owner, _user(store, f"member{i}"), ws_id, "member")
+    extra = _user(store, "extra")
+    with pytest.raises(ConflictError):
+        _join(store, owner, extra, ws_id, "member")
+    first = next(m for m in store.workspace_detail(owner, ws_id)["members"] if not m["is_me"])
+    store.revoke_member(owner, ws_id, first["membership_id"])
+    mid = _join(store, owner, extra, ws_id, "member")
+    store.create_workspace(extra, {"name": "My own"})
+    with pytest.raises(ConflictError):
+        store.set_role(owner, ws_id, mid, {"role": "owner"})
+    event = store.export(owner)["workspaces"][0]["audit"]["events"][0]
+    assert ("prev_hash" in event) is pro
+    assert store.account(extra)["billing"]["plan"] == "free"

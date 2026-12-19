@@ -727,6 +727,11 @@
       <div class="ws-card ws-center"><p class="ws-muted">Loading team workspace&hellip;</p></div>
     </div>
   </section>
+  <footer class="site-links">
+    <a href="/pricing">Pricing</a>
+    <a href="/privacy">Privacy</a>
+    <a href="/terms">Terms</a>
+  </footer>
 </div>
 
 <!-- KILL SWITCH SHEET -->
@@ -901,55 +906,11 @@
 <dialog id="wsNotifDialog" class="ws-dialog" aria-labelledby="wsNotifTitle"></dialog>
 <dialog id="wsConfirmDialog" class="ws-dialog" aria-labelledby="wsConfirmTitle"></dialog>
 
-<!-- PRO / EARLY ACCESS SHEET -->
-<dialog id="proDialog" class="dlg-wide">
-  <div class="dlg-hdr">
-    <span>TradeGate Open Source &amp; Pro Early Access</span>
-    <button type="button" class="btn-sm" id="proCloseBtn">Close</button>
-  </div>
-  <div class="dlg-body">
-    <div class="dlg-sub">
-      Core execution firewall is MIT open source for local &amp; Alpaca paper accounts. Building an AI trading agent that needs live broker adapters or team alerts? Join early access.
-    </div>
-    <div class="pro-grid">
-      <div class="pro-tier">
-        <div class="pro-tier-hdr">
-          <span class="pro-tier-name">Open Source (MIT)</span>
-          <span class="pro-tier-price">Free</span>
-        </div>
-        <ul class="pro-list">
-          <li>17 deterministic pre-trade risk gates</li>
-          <li>Monotone binary-search auto-downsizing</li>
-          <li>Disk-latched kill switch &amp; SHA-256 audit chain</li>
-          <li>MCP server + Local SQLite &amp; Alpaca Paper adapters</li>
-        </ul>
-      </div>
-      <div class="pro-tier pro-tier-accent">
-        <div class="pro-tier-hdr">
-          <span class="pro-tier-name">Pro / Team</span>
-          <span class="pro-tier-price">Early Access</span>
-        </div>
-        <ul class="pro-list">
-          <li>Production broker adapters (Alpaca Live, IBKR, Hyperliquid, Zerodha)</li>
-          <li>Instant Slack / Telegram / Webhook kill-switch alerts</li>
-          <li>Multi-account &amp; multi-agent portfolio risk limits</li>
-          <li>Signed compliance audit exports &amp; priority integration support</li>
-        </ul>
-      </div>
-    </div>
-  </div>
-  <div class="dlg-ftr">
-    <a class="btn-link" href="https://trading-desk.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/" target="_blank" rel="noopener noreferrer">Trading Desk Demo</a>
-    <a class="btn-link" href="https://github.com/hkedia08/tradegate" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
-    <a class="btn-link btn-white" href="mailto:harshkedia600@gmail.com?subject=TradeGate%20Pro%20Early%20Access&amp;body=Hi%20Harsh%2C%0A%0AI%27m%20building%20an%20AI%20trading%20agent%20and%20interested%20in%20TradeGate%20Pro.%0A%0ABroker(s)%20I%20use%3A%20%0AAgent%20stack%3A%20">Request Early Access</a>
-    <button type="button" id="proDoneBtn">Done</button>
-  </div>
-</dialog>
-
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script src="/assets/preflight.js" defer></script>
 <script src="/assets/app.js" defer></script>
+<script src="/assets/billing.js" defer></script>
 <script src="/assets/workspace.js" defer></script>
 </body>
 </html>

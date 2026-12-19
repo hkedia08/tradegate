@@ -333,7 +333,7 @@ Sessions:
 
 Requests and data:
 
-- Every `POST` requires the exact `Origin` and a per-session `X-CSRF-Token`.
+- Every signed-in write requires the exact `Origin` and a per-session `X-CSRF-Token`. Billing callbacks use provider signatures instead of browser cookies.
 - Responses are `no-store`.
 - Users are keyed by the verified issuer, subject and product. Every query is scoped and authorized on the server by workspace membership and role.
 - Logs never include tokens, cookies, claims or configuration values.
@@ -343,7 +343,7 @@ Usage counts:
 - Opt-in only (off by default).
 - Each active day is stored linked to the account's internal ID (not its name or email) so distinct active and returning accounts can be counted. Per-day counts of meaningful actions are stored without any account link.
 - They never include symbols, amounts, order details, names or email addresses.
-- Turning usage sharing off deletes that account's linked active days for this product; the unlinked action totals remain. Deleting the account removes them too.
+- Turning usage sharing off or deleting an account removes its linked active days. Unlinked action totals remain.
 
 Operator commands (these read only `SAAS_DATABASE_URL`):
 
@@ -372,9 +372,48 @@ Use `http://localhost`, not `127.0.0.1`, so browsers accept the `Secure` cookie 
 - Workspace records are governance records only. There is no order execution, no market data and no live broker connection.
 - The default test suite uses disposable SQLite. `tests/test_saas_concurrency.py` also runs every case against Postgres when `TRADEGATE_TEST_POSTGRES_URL` (or `SAAS_TEST_POSTGRES_URL`) names a **disposable** database: it drops all workspace tables before and after each test. CI runs it against a `postgres:16` service. It covers competing decisions, concurrent approvals against one budget, role changes and revocations racing approvals, duplicate submits and one-use login state.
 - Removing an agent binding withdraws only that member's pending proposals for that profile and clears their review alerts. Approval re-checks, in the same transaction, that the submitter is still an active member with a submitting role and still bound to the profile. Earlier approvals are never changed.
-- Notifications are in-app only and refresh by polling about every 30 seconds. No email is sent.
+- In-app notifications refresh about every 30 seconds. Email is optional and disabled by default.
 - Display names are chosen by each user and are visible to members of the workspaces they join.
-- Deleting a workspace or an account keeps only a minimal receipt with the event count and final audit hash. The audit history of shared workspaces stays with the workspace and shows the deleted account as "Deleted account".
+- Workspace deletion retains a minimal receipt with the event count and final audit hash. Shared workspace history shows a deleted account as "Deleted account". Account deletion removes local subscriptions but not unlinked billing event IDs. Cancel provider renewal **before** deleting your account.
+
+### Hosted plans, privacy and billing
+
+TradeGate is standalone: use a dedicated database, OIDC registration, billing account or project, webhook secrets and mail credentials. The footer and sitemap link to `/pricing`, `/privacy` and `/terms` even without sign-in. Set `SAAS_SUPPORT_EMAIL` (default `harshkedia600@gmail.com`). Review the policy text, monthly list prices **₹999 / US$12** and 14-day refund policy before accepting payments. Configure the matching recurring price and currency at the provider; checkout shows the actual amount and taxes. Support handles refund requests manually.
+
+| Plan | Owned workspaces | Active members per workspace | Agent profiles per workspace |
+| --- | ---: | ---: | ---: |
+| Free | 1 | 3 | 2 |
+| Team Pro | 20 | 50 | 25 |
+| Billing off (default) | 20 | 100 | 50 |
+
+Both tiers include in-app approvals and account export. An active Pro owner enables Pro workspace limits, email invites, opted-in review emails and the full verifiable SHA-256 audit export for that workspace. Owners count as members; archived profiles count toward limits. Downgrades never erase records. When billing is off, the original limits and full exports remain available, and mail can be configured separately.
+
+Enable sign-in first. Back up the database and run `tradegate saas migrate` (v2, also run at startup). Set `BILLING_ENABLED=1`, select **one** `BILLING_PROVIDER` and supply its variables from a secret store:
+
+| Provider | Required configuration | Provider setup |
+| --- | --- | --- |
+| `stripe` | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_ID` | Create a recurring price, enable the Billing Portal and subscribe to `customer.subscription.created`, `.updated`, `.deleted`, `.paused`, `.resumed`. |
+| `razorpay` | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `RAZORPAY_PLAN_ID` | Create a monthly plan and subscribe to subscription lifecycle events. Checkout creates a 120-cycle subscription. Use **Cancel at period end** in Account; there is no hosted portal in this integration. |
+| `paddle` | `PADDLE_API_KEY`, `PADDLE_WEBHOOK_SECRET`, `PADDLE_PRICE_ID` | Set `PADDLE_ENV=sandbox` for testing (`live` by default). Configure an approved TradeGate payment link with Paddle Checkout, transaction, portal-session and subscription permissions, and `subscription.*` lifecycle events. |
+
+Register `POST https://<tradegate-host>/api/billing/webhook/<provider>` using the selected lowercase name. Forward the unmodified body and signature headers; do not log payloads, checkout links, or cookies. Use provider test credentials and test deliveries first. With invalid configuration payments are unavailable and an explicitly enabled deployment applies Free limits. Only signed subscription events grant Pro, never the return redirect. Check **Account → Plan & billing** after checkout. Cancel renewal there; access lasts through the paid period. Reconcile provider subscriptions before switching providers, prices or environments. No billing action places a trade.
+
+### Transactional email
+
+Verify the sending domain and set `EMAIL_FROM` to a single address, then choose `EMAIL_PROVIDER`:
+
+- `acs`: `ACS_EMAIL_CONNECTION_STRING` in `endpoint=https://<resource>.communication.azure.com;accesskey=<base64>` format, with the verified sending domain linked to Azure Communication Services.
+- `resend`: `RESEND_API_KEY` with sending access to the verified domain.
+- `smtp`: `SMTP_HOST`, `SMTP_USERNAME`, `SMTP_PASSWORD`, optional `SMTP_PORT` (587) and `SMTP_TLS` (1). Uses STARTTLS or implicit TLS on port 465. Plaintext (`0`) is restricted to a local test server.
+
+Save an address in Account, then **Send test email** (three attempts per account per server process per hour). Review alerts require separate opt-in. A workspace owner can optionally send a one-time invite link by email. It is a bearer link, not proof of the recipient's identity. Delivery runs after commit in a bounded, best-effort queue, not a durable outbox. Use in-app notifications and the copyable invite if mail fails.
+
+### Custom domain and branded Microsoft Entra External ID
+
+1. Point a dedicated hostname at your TLS reverse proxy, provision its certificate and redirect HTTP to HTTPS. Set `PUBLIC_BASE_URL` and `SAAS_PUBLIC_ORIGIN` to the same HTTPS origin. Replace inbound `X-Forwarded-Proto` at the trusted proxy. HSTS applies for one year **including subdomains**; ensure those hosts support HTTPS first. Keep `TRADEGATE_FRAME_ANCESTORS` unset for default frame denial.
+2. In a TradeGate Entra **external tenant**, register a **Web** application with exactly `https://<tradegate-host>/auth/callback`. Keep implicit grants disabled. Add the application to a sign-up/sign-in user flow, configure sign-in methods and apply TradeGate logo, colors and text under Company branding.
+3. If using a branded identity hostname, verify its domain in the external tenant and configure the [custom URL domain](https://learn.microsoft.com/entra/external-id/customers/how-to-custom-url-domain). Set `SAAS_OIDC_ISSUER` to the exact tenant-specific `issuer` in discovery, not a guessed hostname or `common`. Verify `<issuer>/.well-known/openid-configuration` works and reports that issuer verbatim. Use `SAAS_OIDC_CLIENT_ID` and the secret **value** in `SAAS_OIDC_CLIENT_SECRET`; rotate it before expiry. TradeGate needs no Graph mail permissions.
+4. Restart, verify the sign-in redirect and branded user flow, test logout and confirm `/api/account` is unauthenticated. Keep the bundled test issuer off public hosts.
 
 ## MCP Server
 

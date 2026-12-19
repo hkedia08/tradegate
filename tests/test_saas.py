@@ -115,7 +115,7 @@ def _app(
         public_origin=base,
         database_url=f"sqlite:///{(tmp_path / f'saas-{client_id}.sqlite3').as_posix()}",
     )
-    service = SaasService.create(config)
+    service = SaasService.create(config, env={})
     server.saas = SaasRouter(service)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -270,7 +270,9 @@ def test_rejected_route_consumes_unread_request_body(size: int) -> None:
 
 def test_login_sets_host_only_secure_session_and_logout_revokes(saas_env: Env) -> None:
     anon = saas_env.browser()
-    assert anon.get("/api/account").json() == {"enabled": True, "authenticated": False, "login_url": "/auth/login"}
+    guest = anon.get("/api/account").json()
+    assert guest.pop("billing")["enabled"] is False
+    assert guest == {"enabled": True, "authenticated": False, "login_url": "/auth/login"}
     start = anon.get("/auth/login")
     assert "code_challenge_method=S256" in start.headers["location"]
     assert "nonce=" in start.headers["location"]
@@ -612,7 +614,13 @@ def test_preferences_sync_across_devices_and_validation(saas_env: Env) -> None:
     assert resp.status_code == 200
     acct = phone.get("/api/account").json()
     assert acct["display_name"] == "Erin"
-    assert acct["preferences"] == {"metrics_opt_in": True, "onboarding_done": True, "default_workspace_id": ws_id}
+    assert acct["preferences"] == {
+        "metrics_opt_in": True,
+        "onboarding_done": True,
+        "default_workspace_id": ws_id,
+        "notification_email": None,
+        "email_alerts_enabled": False,
+    }
     assert laptop.post("/api/saas/preferences", {"metrics_opt_in": "yes"}).status_code == 400
     assert laptop.post("/api/saas/preferences", {"holdings": []}).status_code == 400
     # Sign out everywhere revokes the other device too.
@@ -701,7 +709,7 @@ def test_operator_cli_migrates_and_reports_without_identities(
 
     monkeypatch.setenv("SAAS_DATABASE_URL", saas_env.service.config.database_url)
     assert main(["saas", "migrate"]) == 0
-    assert json.loads(capsys.readouterr().out) == {"schema_version": 1}
+    assert json.loads(capsys.readouterr().out) == {"schema_version": 2}
     assert main(["saas", "metrics", "--days", "7"]) == 0
     metrics_out = capsys.readouterr().out
     assert json.loads(metrics_out)["active_accounts_7d"] == 1

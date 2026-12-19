@@ -270,12 +270,12 @@ Agent IDs are role selectors, not authenticated user identities. Bind an agent-s
 
 ### Optional team workspaces (`saas/`)
 
-`ui/server.py` hands every request to `SaasRouter` first. When sign-in is not configured, the router answers only `GET /api/account` with `{"enabled": false, "authenticated": false}` and `/auth/*` and `/api/saas/*` with 404. Everything else falls through to the existing anonymous routes, so the preflight, sandbox, CLI and MCP paths are untouched.
+`ui/server.py` delegates signed-in routes to `SaasRouter`. Without sign-in, `GET /api/account` returns `{"enabled": false, "authenticated": false}` and `/auth/*`, `/api/saas/*` and `/api/billing/webhook/*` return 404. Anonymous preflight, sandbox, CLI and MCP do not require the SaaS extras.
 
 When it is enabled:
 
 - **Identity.** `oidc.py` runs the authorization-code flow with PKCE through Authlib, as a confidential client (`client_secret_basic` or `client_secret_post`). It compares the issuer verbatim, requires HTTPS discovery endpoints outside loopback, and refreshes the JWKS once on an unknown key to follow provider key rotation. TradeGate uses its own OIDC client registration, dedicated database and host-only cookie. One-use login state is consumed by a status-checked delete that only the matching browser flow can trigger. The verified issuer and subject map to a product-scoped internal user. Display names come only from the user's own preferences, never from token claims.
-- **Sessions.** Sessions live server-side and are stored as SHA-256 hashes with idle and absolute expiry. The `__Host-` cookie is host-only. Every `POST` must carry the exact `Origin` and a per-session CSRF token.
+- **Sessions.** Sessions live server-side and are stored as SHA-256 hashes with idle and absolute expiry. The `__Host-` cookie is host-only. Browser writes require exact `Origin` and per-session CSRF validation. Provider callbacks use signed raw bodies instead.
 - **Authorization.** Every store method checks workspace membership and role on the server before reading or writing.
   - Agent bindings link a membership to a profile, which is how a submitter is authorized. A free-form `agent_id` is never used for this.
   - Revoking a member removes their bindings, withdraws their pending proposals and clears their notifications.
@@ -287,9 +287,23 @@ When it is enabled:
   - Approval re-evaluates the proposal against the current budget inside the same database transaction, guarded by a workspace row lock and a status-checked update.
   - `tests/test_saas_concurrency.py` runs these races on SQLite and, when a disposable Postgres URL is supplied, on Postgres (CI uses a `postgres:16` service).
 - **Idempotency.** Submissions are idempotent per workspace through a client idempotency key. Used budget is computed as the sum of approved notional in the current budget epoch, so there is no counter to double-debit.
-- **Audit.** Each workspace has its own `prev_hash` → `hash` SHA-256 chain over canonical JSON, which can be verified through the API, the UI and the export.
+- **Audit.** Each workspace has its own `prev_hash` → `hash` SHA-256 chain over canonical JSON. All members can verify it in-app. When eligible, account export includes the workspace ID, actor ID and previous hash needed to recompute each event in ascending `seq` order.
 - **Deletion.** Deletion is scoped and confirmed. A solo workspace is deleted along with the account. The account cannot be deleted while it is the sole owner of a shared workspace. Shared histories keep the actor slot and show "Deleted account".
 - **Not connected to execution.** Approved records are never connected to `TradeGateway` or any broker adapter.
+
+#### Standalone commercial deployment
+
+`ui/pages.py` renders `/pricing`, `/privacy` and `/terms` without allocating sandbox sessions. Public pages use same-origin assets and an escaped `SAAS_SUPPORT_EMAIL`. The public and Account billing controls use `billing.js`; there is no provider script or card capture in TradeGate. The server adds HSTS (`max-age=31536000; includeSubDomains`) to responses including redirects for HTTPS configured origins or `X-Forwarded-Proto: https`. Terminate TLS at a proxy that overwrites that header. CSP and default `X-Frame-Options: DENY` remain in force.
+
+For a custom domain, point DNS at that proxy, install a certificate, and align `PUBLIC_BASE_URL`, `SAAS_PUBLIC_ORIGIN` and the registered Web callback. For branded Entra External ID use a dedicated external tenant, Web registration, sign-in user flow, company branding and tenant-specific issuer. A custom login domain must still pass exact discovery/issuer validation. See [domain and identity setup](../README.md#custom-domain-and-branded-microsoft-entra-external-id).
+
+**Billing.** `db.py` migration 2 adds `tg_subscriptions` keyed by account and provider, `tg_billing_events` keyed by `(provider, event_id)`, and two preference fields. Existing users start with no notification email and alerts off. SQLite serializes writes with `BEGIN IMMEDIATE`; PostgreSQL uses the migration advisory lock, a per-account preference lock for ownership counts (including promotions) and workspace locks for member admission and profile creation. Any active Pro owner qualifies a workspace. Billing disabled retains the pre-existing limits; missing credentials with `BILLING_ENABLED=1` disable payments and never grant Pro.
+
+`POST /api/saas/billing/{checkout,portal,cancel}` derives the user from the session. `billing.py` sends provider requests via Authlib's selected `oidc.http_lib`. A server-generated reference binds Stripe Checkout subscription metadata, Razorpay subscription notes or Paddle transaction custom data to a pending row. A repeated checkout reuses the pending link for up to an hour. Stripe and Paddle offer portal sessions; Razorpay uses direct cycle-end cancellation. All three support end-of-term cancellation.
+
+`POST /api/billing/webhook/{provider}` reads at most 512 KiB. HMAC-SHA256 covers Stripe `t.body`, Paddle `ts:body` (both ±300 seconds), or Razorpay's exact body. Razorpay has no signed delivery timestamp header; use `X-Razorpay-Event-Id` or the body digest for deduplication. Only after verification does the handler decode JSON. The event receipt and subscription mutation commit together. Stale events and unrelated references do not grant access. Only an active or trialing subscription for the configured price with an unexpired period qualifies. Signed-in `/api/account` and `/api/saas/export` expose a summary, not provider credentials or links. Deleting an account removes its subscription rows, not unlinked receipts or the provider's recurring agreement.
+
+**Email.** `email.py` uses ACS HMAC signing over the exact serialized body, Resend bearer authentication or authenticated SMTP over TLS. The fixed templates never include financial inputs. Invite and review messages are queued only after commit and may be lost on shutdown or delivery failure. Only a new pending proposal alerts distinct opted-in active reviewers and owners other than the submitter. A blocked or replayed proposal sends nothing. `POST /api/saas/email/test` sends only to the signed-in user's saved address and is rate-limited per process. Addresses are private preferences, never authorization inputs. Use a dedicated sender and credentials; [provider variables and limits](../README.md#transactional-email) are deployment-local.
 
 ### Server AI draft boundary
 

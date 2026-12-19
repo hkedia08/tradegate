@@ -25,6 +25,7 @@ from tradegate.saas.http import SaasRouter, SaasService
 
 from .ai import DraftError, GoalDrafter
 from .metrics import MetricsCollector
+from .pages import PAGES, render_page
 from .policy import build_mcp_config_payload
 from .sandbox import (
     DEFAULT_MAX_SESSIONS,
@@ -73,6 +74,8 @@ _STATIC_ASSETS: dict[str, tuple[str, str]] = {
     "/assets/app.js": ("app.js", "application/javascript; charset=utf-8"),
     "/assets/workspace.js": ("workspace.js", "application/javascript; charset=utf-8"),
     "/assets/workspace.css": ("workspace.css", "text/css; charset=utf-8"),
+    "/assets/public.css": ("public.css", "text/css; charset=utf-8"),
+    "/assets/billing.js": ("billing.js", "application/javascript; charset=utf-8"),
 }
 
 _POST_SESSION_ROUTES: dict[str, tuple[str, Callable[[SandboxSession, dict[str, Any]], dict[str, Any]]]] = {
@@ -147,7 +150,8 @@ def _crawler_assets(base_url: str) -> dict[str, tuple[str, bytes]]:
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
         f"  <url><loc>{escape(base_url)}/</loc><changefreq>weekly</changefreq><priority>1.0</priority></url>\n"
-        "</urlset>\n"
+        + "".join(f"  <url><loc>{escape(base_url)}{path}</loc></url>\n" for path in PAGES)
+        + "</urlset>\n"
     )
     return {
         "/robots.txt": ("text/plain; charset=utf-8", robots.encode("utf-8")),
@@ -185,6 +189,10 @@ class TradeGateUIServer(ThreadingHTTPServer):
         self.metrics = MetricsCollector()
         self.goal_drafter = GoalDrafter()
         self.csp_policy, self.x_frame_options = _build_frame_headers()
+        self.https_origin = any(
+            os.getenv(key, "").strip().lower().startswith("https://")
+            for key in ("SAAS_PUBLIC_ORIGIN", "PUBLIC_BASE_URL")
+        )
         base_url = _public_base_url()
         self.index_html = _render_index(base_url)
         self.static_assets: dict[str, tuple[str, bytes]] = {
@@ -207,6 +215,19 @@ class TradeGateUIServer(ThreadingHTTPServer):
 
 class TradeGateUIHandler(BaseHTTPRequestHandler):
     server: TradeGateUIServer
+
+    def end_headers(self) -> None:
+        service = self.server.saas.service
+        if (
+            self.server.https_origin
+            or (service and service.config.public_origin.startswith("https://"))
+            or getattr(self, "headers", {}).get("X-Forwarded-Proto", "").strip().lower() == "https"
+        ):
+            self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        if self.server.x_frame_options:
+            self.send_header("X-Frame-Options", self.server.x_frame_options)
+        self.send_header("Content-Security-Policy", self.server.csp_policy)
+        super().end_headers()
 
     def log_message(self, format: str, *args: object) -> None:
         # Suppress noisy per-request stderr logs; CLI prints startup URL cleanly.
@@ -245,10 +266,7 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        if self.server.x_frame_options:
-            self.send_header("X-Frame-Options", self.server.x_frame_options)
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Content-Security-Policy", self.server.csp_policy)
         for cookie in [set_cookie] if isinstance(set_cookie, str) else set_cookie or []:
             self.send_header("Set-Cookie", cookie)
         if extra_headers:
@@ -309,6 +327,9 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
 
     def do_HEAD(self) -> None:
         path = urlparse(self.path).path
+        if path in PAGES:
+            self._public_page(path, send_body=False)
+            return
         if path == "/healthz":
             self._send_json(HTTPStatus.OK, self._health_payload(), send_body=False)
             return
@@ -325,10 +346,18 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
             return
         self._send_json(HTTPStatus.NOT_FOUND, {"error": f"not found: {path}"}, send_body=False)
 
+    def _public_page(self, path: str, *, send_body: bool) -> None:
+        service = self.server.saas.service
+        billing = bool(service and service.store.billing.config.provider)
+        self._send_bytes(200, "text/html; charset=utf-8", render_page(path, billing), send_body=send_body)
+
     def do_GET(self) -> None:
         if self.server.saas.handle(self, "GET"):
             return
         path = urlparse(self.path).path
+        if path in PAGES:
+            self._public_page(path, send_body=True)
+            return
         if path == "/api/preflight/ai/status":
             self._send_json(HTTPStatus.OK, {"enabled": self.server.goal_drafter.enabled})
             return
