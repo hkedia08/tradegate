@@ -2,16 +2,23 @@
 
 <!-- mcp-name: io.github.hkedia08/tradegate -->
 
-[![Live App — Order Preflight & MCP](https://img.shields.io/badge/Live%20App-Order%20Preflight%20%26%20MCP-0f766e.svg)](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io)
+[![Live App — Order Preflight](https://img.shields.io/badge/Live%20App-Order%20Preflight-0f766e.svg)](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/)
+[![Live App — Team Workspaces](https://img.shields.io/badge/Live%20App-Team%20Workspaces-0f766e.svg)](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/#workspace)
 [![PyPI](https://img.shields.io/badge/PyPI-0.3.0-0a84ff.svg)](https://pypi.org/project/tradegate-firewall/)
 [![Watch 54s Launch Demo](https://img.shields.io/badge/YouTube-54s%20Launch%20Demo-ff0000.svg)](https://youtu.be/sjqy-Yw7o90)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**Free In-Browser Order Risk Preflight & 1-Line MCP Safety Firewall for AI Trading Agents.**
+**TradeGate checks proposed trades against your risk limits before anyone acts.**
 
-A universal, **1-line MCP safety proxy**, declarative `policy.yaml` risk engine, human-in-the-loop (HITL) soft-cap gate, latching kill switch, and fsynced **SHA-256 hash-chained audit log** that sits in front of *any* broker MCP server in `<1ms` — with **zero broker credential storage**.
+- **[Order Preflight](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/)** — Free, no login, 100% in-browser. Open or paste a holdings CSV to check cash impact, portfolio concentration and risk limits. Your holdings and order inputs stay on your device.
+- **[Team Workspaces](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/#workspace)** — Choose TradeGate’s standalone SaaS for team review. Deterministic policy and budget checks run at submission and approval. Four-eyes review requires an authorized reviewer other than the submitter. **Approvals are paper-only records and never place or route live broker orders.**
+- **[One-line MCP proxy](#30-second-quickstart-optional-1-line-paper-mcp-proxy)** — Wrap a broker MCP server locally with `policy.yaml` risk checks, human approval gates, a latching kill switch and a SHA-256 audit log. TradeGate stores no broker credentials.
 
-**[Open Live Order Preflight (no login, 100% in-browser) &rarr;](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io)** — upload or paste your real broker holdings CSV (Zerodha Kite or Trading Desk format) to check cash impact, portfolio-wide concentration, and custom risk limits privately before placing an order (the interactive **Paper Sandbox Demo / Chaos Agent Arena** is available under the secondary tab).
+**[Optional OIDC sign-in](#team-workspaces-optional-sign-in)** unlocks private workspaces. Owners send one-time invites, assign owner, reviewer, member or viewer roles, and bind verified identities to agent profiles. A dedicated **PostgreSQL 16** database stores workspace records and a tamper-evident SHA-256 audit trail. The hosted app uses HSTS and CSP.
+
+**[Free vs Team Pro](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/pricing)** · [Privacy](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/privacy) · [Terms](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/terms)
+
+Free is active. Team Pro billing stays off unless configured with **Stripe, Razorpay or Paddle**. Optional email invitations and opt-in reviewer alerts support Azure Communication Services (ACS), Resend or SMTP.
 
 ![TradeGate — Read-Only In-Browser Order Risk Preflight](docs/assets/tradegate-preflight.png)
 
