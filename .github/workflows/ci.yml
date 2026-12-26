@@ -2,8 +2,11 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'qa/tradegate-*']
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -17,6 +20,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
@@ -52,10 +57,74 @@ jobs:
       TRADEGATE_TEST_POSTGRES_URL: postgresql://tgtest:tgtest@localhost:5432/tgtest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install package with dev and saas extras (psycopg driver)
-        run: python -m pip install -e ".[dev,saas]"
-      - name: Run workspace tests against Postgres and SQLite
-        run: pytest tests/test_saas_concurrency.py tests/test_saas.py
+      - name: Build and smoke-test the installed wheel without extras
+        run: |
+          python -m pip wheel --no-deps --wheel-dir dist .
+          python -m pip install dist/*.whl
+          cd "$RUNNER_TEMP"
+          tradegate demo --keep-dir demo --json
+          tradegate verify demo/audit.jsonl
+          tradegate init --preset strict-sandbox
+          tradegate doctor --config policy.yaml --verify
+      - name: Install the wheel's test and workspace dependencies
+        run: |
+          wheel=(dist/*.whl)
+          python -m pip install "${wheel[0]}[dev,saas]" playwright
+          python -m pip check
+          python -m playwright install --with-deps chromium
+      - name: Run installed-package tests with PostgreSQL 16, SQLite, Node and Chromium
+        run: |
+          pytest -q --junitxml="$RUNNER_TEMP/results.xml"
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          results = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "results.xml")
+          cases = results.findall(".//testcase")
+          assert cases and not results.findall(".//skipped"), "Required integration coverage was skipped"
+          assert any("[postgres" in case.get("name") for case in cases)
+          assert any("test_saas_browser" in case.get("classname") for case in cases)
+          print(f"{len(cases)} tests passed without skips")
+          PY
+      - name: Build the deployment image and smoke-test its loopback server
+        run: |
+          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" --iidfile dist/image-id.txt -t tradegate:ci .
+          docker run -d --network none --name tradegate-check tradegate:ci
+          trap 'docker rm -f tradegate-check' EXIT
+          docker exec -i tradegate-check python - <<'PY'
+          import json
+          import time
+          from urllib.error import URLError
+          from urllib.request import urlopen
+
+          base = "http://127.0.0.1:8790"
+          for attempt in range(30):
+              try:
+                  with urlopen(base + "/healthz", timeout=2) as response:
+                      assert json.load(response)["ok"]
+                  break
+              except URLError:
+                  if attempt == 29:
+                      raise
+                  time.sleep(1)
+          for path in ("/", "/pricing", "/privacy", "/terms", "/assets/preflight.js", "/assets/workspace.js"):
+              with urlopen(base + path, timeout=5) as response:
+                  assert response.status == 200 and response.read(), path
+          with urlopen(base + "/api/account", timeout=5) as response:
+              assert not json.load(response)["authenticated"]
+          PY
+          echo "$GITHUB_SHA" > dist/revision.txt
+          (cd dist && sha256sum *.whl | tee SHA256SUMS)
+          cat dist/image-id.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tradegate-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
