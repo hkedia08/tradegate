@@ -268,19 +268,7 @@ class SaasStore:
             user = conn.execute(select(db.users).where(db.users.c.id == principal.user_id)).first()
             prefs = conn.execute(select(db.preferences).where(db.preferences.c.user_id == principal.user_id)).first()
             billing = self.billing.summary(conn, principal.user_id)
-            unread = conn.execute(
-                select(func.count())
-                .select_from(db.notifications)
-                .join(
-                    db.memberships,
-                    and_(
-                        db.memberships.c.workspace_id == db.notifications.c.workspace_id,
-                        db.memberships.c.user_id == db.notifications.c.user_id,
-                        db.memberships.c.status == "active",
-                    ),
-                )
-                .where(db.notifications.c.user_id == principal.user_id, db.notifications.c.read_at.is_(None))
-            ).scalar()
+            unread = self._unread_count(conn, principal.user_id)
         if user is None:
             raise AuthRequiredError("sign in required")
         return {
@@ -707,7 +695,11 @@ class SaasStore:
             .where(db.proposals.c.workspace_id == ws_id)
             .order_by(db.proposals.c.created_at.desc(), db.proposals.c.id)
         )
-        proposal_rows = conn.execute(proposal_q.limit(limit) if limit else proposal_q).all()
+        if not full:
+            # A busy workspace must not lose its review queue behind newer completed records.
+            recent = proposal_q.with_only_columns(db.proposals.c.id).limit(LIST_LIMIT)
+            proposal_q = proposal_q.where((db.proposals.c.status == "pending") | db.proposals.c.id.in_(recent))
+        proposal_rows = conn.execute(proposal_q).all()
         audit_q = (
             select(db.audit_events)
             .where(db.audit_events.c.workspace_id == ws_id)
@@ -1039,6 +1031,14 @@ class SaasStore:
             if role == "viewer":
                 conn.execute(delete(db.agent_bindings).where(db.agent_bindings.c.membership_id == target.id))
                 self._withdraw_pending(conn, workspace_id, target.user_id, principal.user_id, "submitter became viewer")
+            if target.role in REVIEW_ROLES and role not in REVIEW_ROLES:
+                conn.execute(
+                    delete(db.notifications).where(
+                        db.notifications.c.workspace_id == workspace_id,
+                        db.notifications.c.user_id == target.user_id,
+                        db.notifications.c.kind == "review_requested",
+                    )
+                )
             self._audit(
                 conn,
                 workspace_id,
@@ -1090,6 +1090,7 @@ class SaasStore:
             )
         )
         self._withdraw_pending(conn, workspace_id, target.user_id, actor_id, "submitter no longer has access")
+        self._clear_default(conn, target.user_id, workspace_id)
         self._audit(conn, workspace_id, actor_id, action, {"membership_id": target.id, "role": target.role})
 
     def revoke_member(self, principal: Principal, workspace_id: str, membership_id: str) -> dict[str, Any]:
@@ -1115,7 +1116,6 @@ class SaasStore:
                 raise ConflictError("you are the only owner; promote another owner or delete the workspace")
             target = self._target_member(conn, workspace_id, me.membership_id)
             self._deactivate(conn, workspace_id, target, principal.user_id, "member_left")
-            self._clear_default(conn, principal.user_id, workspace_id)
         return {"ok": True}
 
     def _clear_default(self, conn: Connection, user_id: str | None, workspace_id: str) -> None:
@@ -1143,7 +1143,7 @@ class SaasStore:
                 raw_allowed = payload["allowed_symbols"]
                 allowed = (
                     None
-                    if raw_allowed is None or raw_allowed == "" or raw_allowed == []
+                    if raw_allowed is None or raw_allowed == ""
                     else parse_symbols(raw_allowed, field="allowed_symbols")
                 )
             else:
@@ -1216,7 +1216,7 @@ class SaasStore:
                 if existing is None:
                     raise NotFoundError("agent profile not found")
             status = payload.get("status", existing.status if existing is not None else "active")
-            if status not in {"active", "archived"}:
+            if status not in ("active", "archived"):
                 raise SaasError("status must be active or archived")
             policy = self._parse_profile(payload, existing=existing)
             values = self._profile_values(policy)
@@ -1506,7 +1506,7 @@ class SaasStore:
         workspace_id = _check_id(workspace_id, "workspace")
         proposal_id = _check_id(proposal_id, "proposal")
         decision = payload.get("decision")
-        if decision not in {"approve", "reject"}:
+        if decision not in ("approve", "reject"):
             raise SaasError("decision must be approve or reject")
         note = _clean_text(payload.get("note"), field="note", max_len=500, required=decision == "reject")
         with self.engine.begin() as conn:
@@ -1638,8 +1638,25 @@ class SaasStore:
             return self._verify_chain(conn, workspace_id)
 
     # ------------------------------------------------------------------ notifications
+    @staticmethod
+    def _unread_count(conn: Connection, user_id: str) -> int:
+        return conn.execute(
+            select(func.count())
+            .select_from(db.notifications)
+            .join(
+                db.memberships,
+                and_(
+                    db.memberships.c.workspace_id == db.notifications.c.workspace_id,
+                    db.memberships.c.user_id == db.notifications.c.user_id,
+                    db.memberships.c.status == "active",
+                ),
+            )
+            .where(db.notifications.c.user_id == user_id, db.notifications.c.read_at.is_(None))
+        ).scalar_one()
+
     def notifications(self, principal: Principal) -> dict[str, Any]:
         with self.engine.connect() as conn:
+            unread = self._unread_count(conn, principal.user_id)
             rows = conn.execute(
                 select(
                     db.notifications,
@@ -1660,7 +1677,9 @@ class SaasStore:
                 )
                 .outerjoin(db.proposals, db.proposals.c.id == db.notifications.c.proposal_id)
                 .where(db.notifications.c.user_id == principal.user_id)
-                .order_by(db.notifications.c.created_at.desc(), db.notifications.c.id)
+                .order_by(
+                    db.notifications.c.read_at.is_not(None), db.notifications.c.created_at.desc(), db.notifications.c.id
+                )
                 .limit(50)
             ).all()
         items = [
@@ -1677,7 +1696,7 @@ class SaasStore:
             }
             for r in rows
         ]
-        return {"items": items, "unread": sum(1 for i in items if not i["read"])}
+        return {"items": items, "unread": unread}
 
     def mark_notifications_read(self, principal: Principal, payload: dict[str, Any]) -> dict[str, Any]:
         ids = payload.get("ids")

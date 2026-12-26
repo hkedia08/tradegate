@@ -31,10 +31,12 @@ MAX_SYMBOLS = 50
 def parse_symbol(raw: Any) -> str:
     if not isinstance(raw, str):
         raise ValueError("symbol must be text")
+    if not raw.strip().isascii():
+        raise ValueError("symbol must contain ASCII characters only")
     value = raw.strip().upper()
     if value.startswith(f"{MARKET}:"):
         value = value.removeprefix(f"{MARKET}:")
-    if not value.isascii() or not SYMBOL_RE.match(value):
+    if not SYMBOL_RE.fullmatch(value):
         raise ValueError(f"invalid symbol: {raw!r}")
     return value
 
@@ -65,8 +67,11 @@ def parse_decimal(raw: Any, *, field: str, places: int, maximum: Decimal, allow_
         raise ValueError(f"{field} is required")
     if isinstance(raw, bool) or not isinstance(raw, (str, int)):
         raise ValueError(f"{field} must be a decimal string or integer")
+    text = str(raw).strip()
+    if not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)", text):
+        raise ValueError(f"{field} must be a plain decimal number")
     try:
-        value = Decimal(str(raw).strip())
+        value = Decimal(text)
     except InvalidOperation as exc:
         raise ValueError(f"{field} must be a number") from exc
     if not value.is_finite() or value <= 0:

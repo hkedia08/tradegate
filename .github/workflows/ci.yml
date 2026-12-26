@@ -96,8 +96,11 @@ jobs:
                       text = f"{title} {result.tag}: {' '.join(reason)}"[:700]
                       print("::error::" + text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))
           assert cases and not results.findall(".//skipped"), "Required integration coverage was skipped"
-          assert any("[postgres" in case.get("name") for case in cases)
-          assert any("test_saas_browser" in case.get("classname") for case in cases)
+          postgres = sum("[postgres" in case.get("name") for case in cases)
+          browser = sum("test_saas_browser" in case.get("classname") for case in cases)
+          assert postgres and browser, "Expected PostgreSQL and workspace browser cases"
+          if not results.findall(".//error") and not results.findall(".//failure"):
+              print(f"::notice::{len(cases)} passed, no skips ({postgres} PostgreSQL, {browser} workspace browser)")
           PY
           exit "$status"
       - name: Build the deployment image and smoke-test its loopback server
@@ -129,8 +132,8 @@ jobs:
           PY
           echo "$GITHUB_SHA" > dist/revision.txt
           (cd dist && sha256sum *.whl | tee SHA256SUMS)
-          cat dist/image-id.txt
-      - uses: actions/upload-artifact@v4
+          echo "::notice::Loopback smoke passed: $(cat dist/image-id.txt); wheel: $(cat dist/SHA256SUMS)"
+      - uses: actions/upload-artifact@v6
         with:
           name: tradegate-${{ github.sha }}
           path: dist/

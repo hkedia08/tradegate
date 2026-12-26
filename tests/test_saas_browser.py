@@ -213,6 +213,9 @@ def test_two_person_paper_review_flow_in_browser(live: dict[str, Any]) -> None:
     expect(alice.get_by_role("button", name="Unbind Bob Analyst")).to_be_visible()
 
     bob.reload()
+    bob.locator("#wsPropQty").fill("3")
+    bob.locator("#wsPropPrice").fill("0.0001")
+    expect(bob.locator(".ws-notional")).to_contain_text("0.0003")
     bob.locator("#wsPropSymbol").fill("aapl")
     bob.locator("#wsPropQty").fill("10")
     bob.locator("#wsPropPrice").fill("200")
@@ -248,6 +251,32 @@ def test_two_person_paper_review_flow_in_browser(live: dict[str, Any]) -> None:
     assert errors == []
     alice_ctx.close()
     bob_ctx.close()
+
+
+def test_invite_link_paste_and_revocation(live: dict[str, Any]) -> None:
+    base, provider, browser = live["base"], live["provider"], live["browser"]
+    owner, member = browser.new_page(), browser.new_page()
+    for user, name in ((owner, "Owner"), (member, "Teammate")):
+        user.goto(base + "/#workspace")
+        _sign_in(user, provider, name)
+        _onboard(user, name)
+    owner.locator("#wsNewWsName").fill("Review team")
+    owner.get_by_role("button", name="Create workspace").click()
+    owner.locator("#ws-tab-team").click()
+    create = owner.get_by_role("button", name="Create invite")
+    create.click()
+    link = owner.locator("#wsInviteLink")
+    expect(link).to_be_visible()
+    owner.get_by_role("button", name="Revoke", exact=True).click()
+    expect(link).to_have_count(0)
+    create.click()
+    invite = link.input_value()
+    assert len(invite) > 64
+    member.locator("#wsJoinCode").fill(invite)
+    member.get_by_role("button", name="Join", exact=True).click()
+    expect(member.get_by_role("heading", name="Review team", exact=True)).to_be_visible()
+    owner.close()
+    member.close()
 
 
 _HEADER_PROBLEMS_JS = """() => {

@@ -131,6 +131,47 @@ def _status(store: SaasStore, t: dict[str, Any], proposal_id: str) -> str:
     return next(p["status"] for p in detail["proposals"] if p["id"] == proposal_id)
 
 
+def test_review_queue_and_unread_counts_outlive_the_recent_page(store: SaasStore) -> None:
+    team = _team(store)
+    owner, ws_id = team["owner"], team["ws"]
+    pid = store.submit_proposal(team["member"], ws_id, _proposal(team["profile"]))["proposal_id"]
+    with store.engine.begin() as conn:
+        original = conn.execute(select(db.proposals).where(db.proposals.c.id == pid)).mappings().one()
+        conn.execute(
+            db.proposals.insert(),
+            [
+                dict(original)
+                | {
+                    "id": uuid.uuid4().hex,
+                    "idempotency_key": uuid.uuid4().hex,
+                    "created_at": original["created_at"] + i,
+                    "status": "blocked",
+                }
+                for i in range(1, 102)
+            ],
+        )
+        conn.execute(
+            db.notifications.insert(),
+            [
+                {
+                    "id": uuid.uuid4().hex,
+                    "workspace_id": ws_id,
+                    "user_id": owner.user_id,
+                    "created_at": store.now() + i,
+                    "kind": "proposal_approved",
+                }
+                for i in range(1, 52)
+            ],
+        )
+    assert _status(store, team, pid) == "pending"
+    page = store.notifications(owner)
+    assert len(page["items"]) == 50
+    assert page["unread"] == store.account(owner)["unread_notifications"] == 52
+    rest = store.mark_notifications_read(owner, {"ids": [item["id"] for item in page["items"]]})
+    assert rest["unread"] == 2 and not rest["items"][0]["read"]
+    assert store.mark_notifications_read(owner, {})["unread"] == 0
+
+
 def _budget_used(store: SaasStore, t: dict[str, Any]) -> str:
     detail = store.workspace_detail(t["owner"], t["ws"])
     return next(p["budget_used"] for p in detail["profiles"] if p["id"] == t["profile"])

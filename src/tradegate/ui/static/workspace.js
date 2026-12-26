@@ -118,7 +118,7 @@
     const n = Number(value);
     if (!Number.isFinite(n)) return `${value} ${currency || ""}`.trim();
     try {
-      return new Intl.NumberFormat(undefined, { style: "currency", currency: currency || "USD", maximumFractionDigits: 2 }).format(n);
+      return new Intl.NumberFormat(undefined, { style: "currency", currency: currency || "USD", maximumFractionDigits: 4 }).format(value);
     } catch {
       return `${n.toLocaleString()} ${currency || ""}`.trim();
     }
@@ -134,7 +134,7 @@
   function splitSymbols(raw) {
     return String(raw || "")
       .split(/[\s,]+/)
-      .map((s) => s.trim().toUpperCase())
+      .map((s) => s.trim())
       .filter(Boolean);
   }
 
@@ -179,6 +179,7 @@
 
   // ---------------------------------------------------------------- API
   async function api(method, path, body) {
+    const session = state.account?.csrf_token;
     const opts = { method, credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } };
     if (method !== "GET") {
       opts.headers["Content-Type"] = "application/json";
@@ -197,6 +198,7 @@
     } catch {
       data = null;
     }
+    if (session !== state.account?.csrf_token) throw new ApiError(401, "Your account changed. Refresh to continue.");
     if (res.status === 401) {
       clearPrivateState();
       state.status = "signed_out";
@@ -211,12 +213,9 @@
   function clearPrivateState() {
     state.account = null;
     state.workspaces = [];
-    state.currentId = null;
-    state.detail = null;
+    selectWorkspace(null);
+    state.tab = "proposals";
     state.notifications = { items: [], unread: 0 };
-    state.draftKey = null;
-    state.editingProfileId = null;
-    state.lastInvite = null;
     stopPolling();
     ["wsAccountDialog", "wsNotifDialog", "wsConfirmDialog"].forEach((id) => {
       const dlg = $(id);
@@ -264,7 +263,9 @@
   }
 
   async function refreshAccount() {
+    const session = state.account?.csrf_token;
     const acct = await fetchAccount();
+    if (session !== state.account?.csrf_token) return;
     if (!acct.authenticated) {
       clearPrivateState();
       state.status = acct.enabled ? "signed_out" : "disabled";
@@ -279,28 +280,49 @@
     state.workspaces = data.workspaces;
     const ids = state.workspaces.map((w) => w.id);
     const pick = [preferId, state.currentId].find((id) => id && ids.includes(id)) || ids[0] || null;
-    state.currentId = pick;
-    state.detail = pick ? await api("GET", `/api/saas/workspaces/${pick}`) : null;
+    selectWorkspace(pick);
+    await refreshDetail();
   }
 
-  async function openWorkspace(id) {
+  function selectWorkspace(id) {
     state.currentId = id;
     state.detail = null;
     state.draftKey = null;
     state.editingProfileId = null;
     state.lastInvite = null;
+    state.proposalFilter = "all";
+  }
+
+  async function refreshDetail() {
+    const id = state.currentId;
+    if (!id) return;
+    const detail = await api("GET", `/api/saas/workspaces/${id}`);
+    if (id === state.currentId) state.detail = detail;
+  }
+
+  async function openWorkspace(id) {
+    selectWorkspace(id);
     render();
     try {
-      state.detail = await api("GET", `/api/saas/workspaces/${id}`);
+      await refreshDetail();
     } catch (err) {
+      if (id !== state.currentId) return;
       announce(err.message);
-      if (state.status === "signed_in") await refreshWorkspaces();
+      if (state.status === "signed_in" && err.status === 404) {
+        await refreshWorkspaces();
+      } else {
+        selectWorkspace(null);
+      }
     }
     render();
   }
 
   function applyDetail(detail, message) {
+    if (state.status !== "signed_in" || state.currentId !== detail.workspace.id) return;
     state.detail = detail;
+    if (!detail.invites.some((inv) => inv.id === state.lastInvite?.invite_id && inv.status === "active")) {
+      state.lastInvite = null;
+    }
     const entry = state.workspaces.find((w) => w.id === detail.workspace.id);
     if (entry) {
       entry.name = detail.workspace.name;
@@ -408,7 +430,7 @@
     return h(
       "p",
       { class: "ws-privacy" },
-      "Holdings, preflight inputs, sandbox state and broker credentials stay on your device. Only records you explicitly enter in this workspace are saved to the server. ",
+      "Holdings and preflight inputs stay on your device. Paper Sandbox uses a separate simulation session. Only records you explicitly enter in this workspace are saved here. ",
       h("strong", { text: "Nothing here places, routes or connects to real orders." }),
     );
   }
@@ -514,7 +536,7 @@
         try {
           await api("POST", "/api/saas/preferences", body);
           await refreshAccount();
-          if (state.currentId) state.detail = await api("GET", `/api/saas/workspaces/${state.currentId}`);
+          await refreshDetail();
           render();
           announce("Preferences saved.");
         } catch (err) {
@@ -580,7 +602,7 @@
             try {
               const detail = await api("POST", "/api/saas/workspaces", { name: createInput.value, currency: currency.value });
               state.workspaces.push({ id: detail.workspace.id, name: detail.workspace.name, role: "owner", currency: detail.workspace.currency, pending_proposals: 0 });
-              state.currentId = detail.workspace.id;
+              selectWorkspace(detail.workspace.id);
               state.tab = "agents";
               applyDetail(detail, `Workspace “${detail.workspace.name}” created. Next: add an agent profile.`);
             } catch (err) {
@@ -593,7 +615,7 @@
       field("Currency", currency),
       createBtn,
     );
-    const codeInput = h("input", { type: "text", maxlength: "64", autocomplete: "off", spellcheck: "false", placeholder: "Paste invite code", id: "wsJoinCode" });
+    const codeInput = h("input", { type: "text", maxlength: "2048", autocomplete: "off", spellcheck: "false", placeholder: "Paste invite code or link", id: "wsJoinCode" });
     const joinBtn = button("Join", { type: "submit", small: true });
     const joinForm = h(
       "form",
@@ -602,8 +624,7 @@
         onsubmit: async (ev) => {
           ev.preventDefault();
           let code = codeInput.value.trim();
-          const m = code.match(/[?&]invite=([^&#]+)/);
-          if (m) code = decodeURIComponent(m[1]);
+          if (code.includes("?")) code = new URLSearchParams(code.split("?")[1].split("#")[0]).get("invite");
           await withBusy(joinBtn, () => acceptInvite(code));
         },
       },
@@ -620,8 +641,8 @@
   }
 
   async function acceptInvite(code) {
-    if (!code) {
-      announce("Enter an invite code.");
+    if (!code || !/^[A-Za-z0-9_-]{16,64}$/.test(code)) {
+      announce("Enter a valid invite code or link.");
       return;
     }
     try {
@@ -779,7 +800,8 @@
       h(
         "section",
         { class: "ws-card", "aria-labelledby": "wsAllTitle" },
-        h("div", { class: "ws-row ws-space" }, h("h2", { class: "ws-h3", id: "wsAllTitle", text: "All proposals" }), chips),
+        h("div", { class: "ws-row ws-space" }, h("h2", { class: "ws-h3", id: "wsAllTitle", text: "Proposals" }), chips),
+        h("p", { class: "ws-small ws-muted", text: "All pending proposals and the latest 100 records. Use Account export for older decisions." }),
         items.length
           ? h("div", { class: "ws-list" }, items.map((p) => proposalCard(d, p)))
           : emptyState(d.proposals.length ? "No proposals match this filter" : "No proposals yet", d.proposals.length ? null : "Proposals submitted by bound members show up here with their policy checks."),
@@ -793,14 +815,20 @@
     const profile = h("select", { required: true, id: "wsPropProfile" }, profiles.map((p) => h("option", { value: p.id, text: `${p.name} · ${money(p.budget_remaining, d.workspace.currency)} left` })));
     const symbol = h("input", { type: "text", required: true, maxlength: "12", autocomplete: "off", spellcheck: "false", placeholder: "AAPL", class: "ws-upper", id: "wsPropSymbol" });
     const side = h("select", { id: "wsPropSide" }, h("option", { value: "BUY", text: "Buy" }), h("option", { value: "SELL", text: "Sell" }));
-    const qty = h("input", { type: "number", required: true, min: "1", step: "1", inputmode: "numeric", placeholder: "10", id: "wsPropQty" });
-    const price = h("input", { type: "number", required: true, min: "0.0001", step: "0.0001", inputmode: "decimal", placeholder: "200.00", id: "wsPropPrice" });
+    const qty = h("input", { type: "number", required: true, min: "1", max: "1000000000", step: "1", inputmode: "numeric", placeholder: "10", id: "wsPropQty" });
+    const price = h("input", { type: "number", required: true, min: "0.0001", max: "10000000", step: "0.0001", inputmode: "decimal", placeholder: "200.00", id: "wsPropPrice" });
     const rationale = h("textarea", { rows: "2", maxlength: "500", placeholder: "Why this trade? (optional, visible to the workspace)", id: "wsPropWhy" });
     const paper = h("input", { type: "checkbox", required: true, id: "wsPaperAck" });
     const notional = h("p", { class: "ws-muted ws-small", "aria-live": "polite" });
     const updateNotional = () => {
-      const n = Number(qty.value) * Number(price.value);
-      notional.textContent = Number.isFinite(n) && n > 0 ? `Notional ${money(n.toFixed(2), d.workspace.currency)}` : "";
+      notional.textContent = "";
+      if (!qty.validity.valid || !price.validity.valid || !/^\d+(?:\.0+)?$/.test(qty.value) ||
+          !/^\d*\.?\d+$/.test(price.value)) return;
+      const [integer, fraction = ""] = price.value.split(".");
+      if (/[1-9]/.test(fraction.slice(4))) return;
+      const scaled = BigInt(qty.value.split(".")[0]) * BigInt(integer + fraction.slice(0, 4).padEnd(4, "0"));
+      const total = `${scaled / 10000n}.${String(scaled % 10000n).padStart(4, "0")}`;
+      notional.textContent = `Notional ${money(total, d.workspace.currency)}`;
     };
     qty.addEventListener("input", updateNotional);
     price.addEventListener("input", updateNotional);
@@ -819,7 +847,7 @@
             try {
               const res = await api("POST", `/api/saas/workspaces/${d.workspace.id}/proposals`, {
                 profile_id: profile.value,
-                symbol: symbol.value.trim().toUpperCase(),
+                symbol: symbol.value.trim(),
                 side: side.value,
                 quantity: qty.value,
                 reference_price: price.value,
@@ -992,7 +1020,7 @@
           h("dt", { text: "Sides" }),
           h("dd", { text: p.allowed_sides.length ? p.allowed_sides.join(", ") : "None (read-only agent)" }),
           h("dt", { text: "Allowed symbols" }),
-          h("dd", { text: p.allowed_symbols ? p.allowed_symbols.join(", ") : "Any not blocked" }),
+          h("dd", { text: p.allowed_symbols ? p.allowed_symbols.join(", ") || "None" : "Any not blocked" }),
           h("dt", { text: "Blocked symbols" }),
           h("dd", { text: p.blocked_symbols.length ? p.blocked_symbols.join(", ") : "None" }),
           h("dt", { text: "Per-order cap" }),
@@ -1092,7 +1120,7 @@
           const body = {
             name: name.value.trim(),
             allowed_sides: sides,
-            allowed_symbols: allowedList.length ? allowedList : null,
+            allowed_symbols: allowedList.length || editing?.allowed_symbols?.length === 0 ? allowedList : null,
             blocked_symbols: splitSymbols(blocked.value),
             max_order_notional: cap.value || null,
             budget_notional: budget.value,
@@ -1207,7 +1235,9 @@
         withBusy(create, async () => {
           try {
             const invitee = email?.value.trim();
-            state.lastInvite = await api("POST", `/api/saas/workspaces/${d.workspace.id}/invites`, { role: role.value, invitee_email: invitee });
+            const invite = await api("POST", `/api/saas/workspaces/${d.workspace.id}/invites`, { role: role.value, invitee_email: invitee });
+            if (state.currentId !== d.workspace.id) return;
+            state.lastInvite = invite;
             const notice = !invitee ? "Invite created." : state.lastInvite.email_queued ? "Invite email queued." : "Email unavailable. Share the link privately.";
             applyDetail(await api("GET", `/api/saas/workspaces/${d.workspace.id}`), `${notice} Copy it now — it’s shown only once.`);
           } catch (err) {
@@ -1283,7 +1313,7 @@
         danger: true,
         run: async () => {
           await api("POST", `/api/saas/workspaces/${d.workspace.id}/leave`);
-          state.currentId = null;
+          selectWorkspace(null);
           await refreshWorkspaces();
           render();
           announce("You left the workspace.");
@@ -1397,7 +1427,7 @@
         }
         try {
           await api("POST", `/api/saas/workspaces/${d.workspace.id}/delete`, { confirm_name: confirmInput.value });
-          state.currentId = null;
+          selectWorkspace(null);
           await refreshWorkspaces();
           render();
           announce("Workspace deleted. A minimal receipt with the final audit hash was kept.");
@@ -1450,6 +1480,7 @@
   async function openNotifications() {
     const dlg = $("wsNotifDialog");
     await refreshNotifications();
+    if (state.status !== "signed_in") return;
     const items = state.notifications.items;
     const kindText = { review_requested: "Review requested", proposal_approved: "Your proposal was approved", proposal_rejected: "Your proposal was rejected" };
     const markAll = button("Mark all read", { small: true, disabled: !state.notifications.unread });
@@ -1553,7 +1584,7 @@
             notification_email: email.value.trim() || null, email_alerts_enabled: alerts.checked,
           });
           await refreshAccount();
-          if (state.currentId) state.detail = await api("GET", `/api/saas/workspaces/${state.currentId}`);
+          await refreshDetail();
           render();
           msg.replaceChildren(h("p", { class: "ws-alert ws-alert-ok", text: "Saved. Preferences sync to your other signed-in devices." }));
         } catch (err) {
@@ -1672,7 +1703,8 @@
     const code = params.get("invite");
     if (!code) return;
     try {
-      window.sessionStorage.setItem(INVITE_KEY, code.slice(0, 64));
+      if (/^[A-Za-z0-9_-]{16,64}$/.test(code)) window.sessionStorage.setItem(INVITE_KEY, code);
+      else forgetInvite();
     } catch {
       /* ignore */
     }

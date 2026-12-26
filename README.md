@@ -287,7 +287,7 @@ When it is enabled, a signed-in owner can:
 - create a private workspace, invite teammates with one-time links, and assign or revoke the **owner**, **reviewer**, **member** or **viewer** roles;
 - define agent profiles (allowed sides, allowed or blocked symbols, per-order cap, notional budget) and bind **verified signed-in identities** to them. An `agent_id` alone is never trusted.
 
-Bound members submit explicit **paper-only** proposals. TradeGate evaluates each one deterministically against the workspace and agent policy and the remaining budget. Policy checks reuse the existing `AgentRoleConfig` validation and only ever tighten limits.
+Bound members submit explicit **paper-only** proposals. TradeGate evaluates each one deterministically against the workspace and agent policy and the remaining budget. Use ASCII symbols, whole quantities and plain decimal prices with up to four decimal places. Policy checks reuse the existing `AgentRoleConfig` validation and only ever tighten limits. An explicit empty `allowed_symbols` array allows no symbols; `null` means any symbol not blocked.
 
 A **different** reviewer or owner then approves or rejects the proposal:
 
@@ -295,7 +295,7 @@ A **different** reviewer or owner then approves or rejects the proposal:
 - Approval re-runs the checks.
 - The budget is derived from approved proposals, so retries and double clicks can never double-debit it.
 - Every action is appended to a per-workspace SHA-256 hash-chained audit trail, which you can verify and export.
-- Reviewers get in-app notifications.
+- Reviewers get in-app notifications. The queue includes all pending work, even if it predates the latest 100 records. The badge counts all unread notifications, not just the 50 shown.
 
 Each account also has onboarding, synced preferences, an export, "sign out everywhere", confirmed workspace deletion and confirmed account deletion. Optional, off-by-default usage counts (account-linked active days plus unlinked action totals) and a feedback form are also available.
 

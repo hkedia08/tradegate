@@ -74,7 +74,9 @@ class PolicySettings(_StrictSchema):
             raise ValueError(f"invalid {info.field_name}: {value!r}") from exc
         if not dec.is_finite():
             raise ValueError(f"{info.field_name} must be finite")
-        return dec.quantize(Decimal("0.01")) if dec != dec.to_integral_value() else dec
+        if dec <= 0 or dec > 100 or dec != dec.quantize(Decimal("0.01")):
+            raise ValueError(f"{info.field_name} must be a percentage up to 100 with at most two decimal places")
+        return dec
 
     @field_validator("max_orders_per_day", mode="before")
     @classmethod
@@ -84,7 +86,7 @@ class PolicySettings(_StrictSchema):
             dec = Decimal(str(value))
         except InvalidOperation as exc:
             raise ValueError(f"invalid max_orders_per_day: {value!r}") from exc
-        if dec != dec.to_integral_value():
+        if not dec.is_finite() or not 1 <= dec <= 500 or dec != dec.to_integral_value():
             raise ValueError("max_orders_per_day must be a whole integer between 1 and 500")
         return int(dec)
 
@@ -100,8 +102,8 @@ class PolicySettings(_StrictSchema):
     def _parse_blocked(cls, value: Any) -> tuple[str, ...]:
         if isinstance(value, str):
             raw_items = [part.strip() for part in value.split(",") if part.strip()]
-        elif isinstance(value, (list, tuple)):
-            raw_items = [str(part).strip() for part in value if str(part).strip()]
+        elif isinstance(value, (list, tuple)) and all(isinstance(part, str) for part in value):
+            raw_items = [part.strip() for part in value if part.strip()]
         else:
             raise ValueError("blocked_symbols must be a list of ticker symbols or comma-separated string")
         deduped: list[str] = []
@@ -166,7 +168,7 @@ class OrderRequest(_StrictSchema):
     @field_validator("symbol", mode="before")
     @classmethod
     def _norm_symbol(cls, value: Any) -> str:
-        raw = str(value).strip()
+        raw = value.strip() if isinstance(value, str) else ""
         if not raw or not raw.isascii():
             raise ValueError("valid ASCII symbol is required")
         sym = raw.upper()
@@ -189,8 +191,10 @@ class OrderRequest(_StrictSchema):
             dec = Decimal(str(value))
         except InvalidOperation as exc:
             raise ValueError(f"invalid quantity: {value!r}") from exc
-        if dec != dec.to_integral_value() or dec <= 0:
+        if not dec.is_finite() or dec != dec.to_integral_value() or dec <= 0:
             raise ValueError("quantity must be a positive whole integer")
+        if dec > 2**53 - 1:
+            raise ValueError("quantity exceeds the precise integer range for this sandbox")
         return int(dec)
 
     @field_validator("limit_price", mode="before")

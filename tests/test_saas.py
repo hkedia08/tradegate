@@ -555,7 +555,12 @@ def test_full_review_workflow_two_tenants_roles_and_audit(saas_env: Env) -> None
 
     # Revocation is immediate and withdraws pending work.
     p4 = bob.post(f"/api/saas/workspaces/{ws_id}/proposals", _proposal(profile_id, quantity="1")).json()["proposal_id"]
+    assert bob.post("/api/saas/preferences", {"default_workspace_id": ws_id}).status_code == 200
+    assert alice.post(f"/api/saas/workspaces/{ws_id}/members/{carol_mid}/role", {"role": "member"}).status_code == 200
+    assert carol.get("/api/saas/notifications").json()["unread"] == 0
+    assert alice.get("/api/saas/notifications").json()["unread"] == 1
     assert alice.post(f"/api/saas/workspaces/{ws_id}/members/{bob_mid}/revoke").status_code == 200
+    assert bob.get("/api/account").json()["preferences"]["default_workspace_id"] is None
     assert bob.get(f"/api/saas/workspaces/{ws_id}").status_code == 404
     assert bob.post(f"/api/saas/workspaces/{ws_id}/proposals", _proposal(profile_id)).status_code == 404
     final = alice.get(f"/api/saas/workspaces/{ws_id}").json()
@@ -587,6 +592,26 @@ def test_full_review_workflow_two_tenants_roles_and_audit(saas_env: Env) -> None
         assert [p["status"] for p in reloaded["proposals"]] == [p["status"] for p in final["proposals"]]
     finally:
         fresh.close()
+
+
+def test_workspace_input_errors_do_not_change_governance_state(saas_env: Env) -> None:
+    owner = saas_env.browser("owner")
+    ws = _create_ws(owner, "Desk")
+    base = "/api/saas/workspaces/" + ws["workspace"]["id"]
+    profile = {"name": "allocator", "allowed_sides": ["BUY"], "allowed_symbols": [], "budget_notional": "100"}
+    for invalid in ({"status": []}, {"allowed_symbols": ["\u017fPY"]}, {"budget_notional": "1_00"}):
+        assert owner.post(base + "/profiles", profile | invalid).status_code == 400
+    profile_id = owner.post(base + "/profiles", profile).json()["profiles"][0]["id"]
+    bind = f"{base}/profiles/{profile_id}/bind"
+    assert owner.post(bind, {"membership_id": ws["me"]["membership_id"]}).status_code == 200
+    for invalid in ({"symbol": "\u017fPY"}, {"quantity": "1_0"}, {"reference_price": "0.00001"}):
+        assert owner.post(base + "/proposals", _proposal(profile_id, **invalid)).status_code == 400
+    assert owner.get(base).json()["proposals"] == []
+    proposal = owner.post(base + "/proposals", _proposal(profile_id, reference_price="0.0001")).json()
+    record = proposal["workspace"]["proposals"][0]
+    assert record["status"] == "blocked" and record["notional"] == "0.0010"
+    assert not next(c for c in record["evaluation"]["submission"]["checks"] if c["id"] == "agent_symbols")["passed"]
+    assert owner.post(f"{base}/proposals/{record['id']}/decision", {"decision": []}).status_code == 400
 
 
 def test_tamper_detection_in_workspace_audit(saas_env: Env) -> None:

@@ -299,6 +299,21 @@ def test_unfilled_limit_and_preview_never_report_executed_shares(ui_server: tupl
             assert result["state"]["risk"]["daily_orders"] == 1
 
 
+def test_invalid_sandbox_values_return_field_errors_without_mutation(ui_server: tuple[str, Path]) -> None:
+    base, _ = ui_server
+    for path, payload, field in (
+        ("order", {"quantity": "Infinity", "symbol": "AAPL"}, "quantity"),
+        ("order", {"quantity": 1, "symbol": None}, "symbol"),
+        ("policy", {"max_orders_per_day": "Infinity"}, "max_orders_per_day"),
+        ("policy", {"max_position_weight_pct": "20.009"}, "max_position_weight_pct"),
+        ("policy", {"blocked_symbols": [None]}, "blocked_symbols"),
+    ):
+        status, error = _http_request(base, "POST", f"/api/{path}", payload)
+        assert status == 400 and field in error["error"]
+    _, state = _http_request(base, "GET", "/api/state")
+    assert state["risk"]["daily_orders"] == 0 and state["policy"]["max_position_weight_pct"] == 20
+
+
 def test_ui_all_seven_scenarios_and_kill_switch_and_reset(ui_server: tuple[str, Path]) -> None:
     base_url, state_dir = ui_server
 
