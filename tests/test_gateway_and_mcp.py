@@ -15,7 +15,7 @@ from tradegate.alerts import format_hitl_payload
 from tradegate.brokers.local_paper import LocalPaperBroker
 from tradegate.core.models import Market, TradingMode
 from tradegate.gateway import TradeGateway
-from tradegate.mcp_server import create_mcp_server
+from tradegate.mcp_server import build_gateway_from_env, create_mcp_server
 from tradegate.risk.config import (
     AgentRoleConfig,
     FeeConfig,
@@ -82,6 +82,17 @@ def _call_mcp_tool(server, name: str, args: dict) -> dict:
         return result[1]
     items = result[0] if isinstance(result, tuple) else result
     return json.loads(items[0].text)
+
+
+def test_mcp_explicit_zero_cash_and_exact_json_marks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TRADEGATE_CONFIG", raising=False)
+    monkeypatch.setenv("TRADEGATE_INITIAL_CASH", "50000")
+    monkeypatch.setenv("TRADEGATE_PRICES", '{"AAPL":200.00000000000000001}')
+    with build_gateway_from_env(state_dir=tmp_path, broker_kind="local", initial_cash=Decimal(0)) as gw:
+        assert gw.broker.get_account().cash == Decimal(0)
+        order = {"client_order_id": "no-cash", "symbol": "AAPL", "side": "BUY", "quantity": "1"}
+        assert gw.broker.get_prices([gw.build_order(**order).instrument])["AAPL"] == Decimal("200.00000000000000001")
+        assert not _call_mcp_tool(create_mcp_server(gw), "check_order", order)["approved"]
 
 
 def test_mcp_server_registers_and_executes_all_tools(tmp_path: Path) -> None:

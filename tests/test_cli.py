@@ -3,10 +3,19 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from pathlib import Path
+from unittest.mock import patch
 
 from tradegate.cli import main
 from tradegate.risk.audit import RiskAuditLog
+
+
+def test_proxy_cli_preserves_exact_price_and_zero_cash() -> None:
+    with patch("tradegate.cli.run_proxy_cli", return_value=0) as proxy:
+        assert main(["proxy", "--initial-cash", "0", "--prices", '{"ABC":1.0000000000000001}', "--", "fixture"]) == 0
+    assert proxy.call_args.kwargs["prices"] == {"ABC": Decimal("1.0000000000000001")}
+    assert proxy.call_args.kwargs["initial_cash"] == 0
 
 
 def test_cli_verify_audit_valid_and_tampered(tmp_path: Path, capsys) -> None:

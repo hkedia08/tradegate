@@ -139,7 +139,7 @@ tradegate verify tradegate_state/audit.jsonl --json
 
 ### Human-in-the-Loop (HITL) Soft-Cap Approval
 
-Configure `soft_notional_limit` and `hitl_webhook_url` in `policy.yaml` so orders between your soft cap and hard cap pause deterministically with `REQUIRE_HUMAN_APPROVAL`, emit a signed `hitl-...` approval token, and dispatch rich Slack Block Kit, Discord Embed, or Telegram Markdown cards without ever touching the upstream broker until a human approves.
+Configure `soft_notional_limit` in `policy.yaml` to pause eligible orders above the soft cap with `REQUIRE_HUMAN_APPROVAL`. Optional `hitl_webhook_url` sends a review notification. The `hitl-...` request ID is not itself an approval: an operator calls `approve_hitl` in the same engine process. Approval applies only to the matching order ID, account, instrument, side, strategy, quantity, price and exposure. A dry run does not consume it; an actual reservation does. All hard limits still apply.
 
 For a full walkthrough of the codebase, data flows, Mermaid diagrams, invariants, and extension guide, see **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 

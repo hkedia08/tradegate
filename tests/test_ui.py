@@ -242,6 +242,7 @@ def test_ui_custom_order_dry_run_and_submit(ui_server: tuple[str, Path]) -> None
     assert status == 200
     assert dry["approved"] is True
     assert dry["verdict"] == "DRY_RUN_APPROVED"
+    assert dry["executed_quantity"] == 0 and dry["fill"] is None and not dry["submitted"]
     assert dry["latency_ms"] >= 0
     assert dry["state"]["account"]["positions"] == []
     assert dry["state"]["account"]["cash"] == "100000.00"
@@ -266,6 +267,7 @@ def test_ui_custom_order_dry_run_and_submit(ui_server: tuple[str, Path]) -> None
     assert sub["verdict"] == "APPROVED_AND_FILLED"
     assert sub["fill"]["symbol"] == "SPY"
     assert sub["fill"]["quantity"] == 10
+    assert sub["executed_quantity"] == 10
     assert len(sub["state"]["account"]["positions"]) == 1
     assert sub["state"]["account"]["positions"][0]["symbol"] == "SPY"
     assert sub["state"]["risk"]["daily_orders"] == 1
@@ -279,6 +281,22 @@ def test_ui_custom_order_dry_run_and_submit(ui_server: tuple[str, Path]) -> None
     )
     assert status == 400
     assert "quantity" in err["error"].lower()
+
+
+def test_unfilled_limit_and_preview_never_report_executed_shares(ui_server: tuple[str, Path]) -> None:
+    base, _ = ui_server
+    order = {"symbol": "AAPL", "side": "BUY", "quantity": "500", "order_type": "LIMIT", "limit_price": "199.99"}
+    for action in ("check", "submit"):
+        status, result = _http_request(base, "POST", "/api/order", {**order, "action": action})
+        assert status == 200 and result["approved"] and 0 < result["adjusted_quantity"] < 500
+        assert result["executed_quantity"] == 0 and result["fill"] is None
+        assert result["state"]["account"]["positions"] == []
+        assert result["state"]["account"]["cash"] == "100000.00"
+        if action == "check":
+            assert result["verdict"] == "DRY_RUN_DOWNSIZED" and not result["submitted"]
+        else:
+            assert result["verdict"] == "SUBMITTED" and result["submitted"]
+            assert result["state"]["risk"]["daily_orders"] == 1
 
 
 def test_ui_all_seven_scenarios_and_kill_switch_and_reset(ui_server: tuple[str, Path]) -> None:

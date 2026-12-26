@@ -19,10 +19,10 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install package and dev dependencies
@@ -56,10 +56,10 @@ jobs:
     env:
       TRADEGATE_TEST_POSTGRES_URL: postgresql://tgtest:tgtest@localhost:5432/tgtest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Build and smoke-test the installed wheel without extras
@@ -79,7 +79,8 @@ jobs:
           python -m playwright install --with-deps chromium
       - name: Run installed-package tests with PostgreSQL 16, SQLite, Node and Chromium
         run: |
-          pytest -q --junitxml="$RUNNER_TEMP/results.xml"
+          status=0
+          pytest -q --junitxml="$RUNNER_TEMP/results.xml" || status=$?
           python - <<'PY'
           import os
           from pathlib import Path
@@ -87,11 +88,18 @@ jobs:
 
           results = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "results.xml")
           cases = results.findall(".//testcase")
+          for case in cases:
+              for result in case:
+                  if result.tag in ("error", "failure", "skipped"):
+                      title = f"{case.get('classname')}::{case.get('name')}"
+                      reason = result.get("message", "").splitlines()[:5]
+                      text = f"{title} {result.tag}: {' '.join(reason)}"[:700]
+                      print("::error::" + text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))
           assert cases and not results.findall(".//skipped"), "Required integration coverage was skipped"
           assert any("[postgres" in case.get("name") for case in cases)
           assert any("test_saas_browser" in case.get("classname") for case in cases)
-          print(f"{len(cases)} tests passed without skips")
           PY
+          exit "$status"
       - name: Build the deployment image and smoke-test its loopback server
         run: |
           docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" --iidfile dist/image-id.txt -t tradegate:ci .

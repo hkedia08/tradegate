@@ -319,6 +319,8 @@
     const map = {
       APPROVED_AND_FILLED: "Approved & Filled",
       DOWNSIZED_AND_FILLED: "Trimmed to Safe Size",
+      SUBMITTED: "Submitted · Not Filled",
+      UNKNOWN: "Submission Unconfirmed",
       BLOCKED: "Blocked Safely",
       REQUIRE_HUMAN_APPROVAL: "Human Approval Required",
       REJECTED: "Rejected",
@@ -440,7 +442,7 @@
     if (["APPROVED_AND_FILLED", "DRY_RUN_APPROVED", "CHAIN_VERIFIED", "KILL_SWITCH_RELEASED", "POLICY_UPDATED"].includes(verdict)) {
       return "verdict-approved";
     }
-    if (["DOWNSIZED_AND_FILLED", "DRY_RUN_DOWNSIZED", "VERIFIED_AND_TAMPER_CAUGHT", "REQUIRE_HUMAN_APPROVAL"].includes(verdict)) {
+    if (["DOWNSIZED_AND_FILLED", "DRY_RUN_DOWNSIZED", "VERIFIED_AND_TAMPER_CAUGHT", "REQUIRE_HUMAN_APPROVAL", "SUBMITTED", "UNKNOWN"].includes(verdict)) {
       return "verdict-downsized";
     }
     if (["BLOCKED", "DRY_RUN_BLOCKED", "REJECTED", "LATCHED_AND_BLOCKED", "KILL_SWITCH_LATCHED", "CHAIN_CORRUPT"].includes(verdict)) {
@@ -553,16 +555,16 @@
     }
 
     const reqQty = res.requested_quantity ?? "--";
-    const execQty = res.fill ? res.fill.quantity : (res.adjusted_quantity ?? (res.approved ? reqQty : 0));
-    const qtyText = res.adjusted_quantity != null
-      ? `${reqQty} → ${res.adjusted_quantity} safe`
-      : `${reqQty} → ${execQty}`;
+    const execQty = res.verdict === "UNKNOWN" ? "Unknown" : (res.fill?.quantity ?? res.executed_quantity ?? 0);
+    const qtyText = `${reqQty} → ${execQty}`;
 
-    const fillText = res.fill
-      ? `${fmtMoney(res.fill.price)} (fee ${fmtMoney(res.fill.fees)})`
-      : (res.verdict === "REQUIRE_HUMAN_APPROVAL"
-        ? `Paused · Token ${res.approval_token || "hitl"}`
-        : (res.action === "check" ? "Test only (no trade)" : "Blocked · $0 sent upstream"));
+    let fillText = "Blocked · No fill";
+    if (res.fill) fillText = `${fmtMoney(res.fill.price)} (fee ${fmtMoney(res.fill.fees)})`;
+    else if (res.verdict === "REQUIRE_HUMAN_APPROVAL") fillText = `Paused · Token ${res.approval_token || "hitl"}`;
+    else if (res.action === "check") fillText = "Test only (no trade)";
+    else if (res.verdict === "SUBMITTED") fillText = "Open paper order · No fill";
+    else if (res.verdict === "UNKNOWN") fillText = "Unknown · Reconcile before retrying";
+    else if (res.verdict === "REJECTED") fillText = "Rejected · No fill";
 
     const reasons = res.reasons && res.reasons.length
       ? res.reasons
@@ -628,6 +630,12 @@
       outcomeSummary = `Trimmed ${reqQty} → ${res.adjusted_quantity} shares & filled @ ${fmtMoney(res.fill.price)} (paper)`;
     } else if (res.approved && res.fill) {
       outcomeSummary = `Approved & filled ${res.fill.quantity} shares @ ${fmtMoney(res.fill.price)} (paper)`;
+    } else if (res.verdict === "SUBMITTED") {
+      outcomeSummary = `Submitted ${res.adjusted_quantity ?? reqQty} shares to the paper sandbox. No fill; the reservation stays open.`;
+    } else if (res.verdict === "UNKNOWN") {
+      outcomeSummary = "Submission not confirmed. Reconcile the open reservation before retrying.";
+    } else if (res.verdict === "REJECTED") {
+      outcomeSummary = "The paper broker rejected the order. No fill.";
     } else if (res.approved) {
       outcomeSummary = "Passed dry-run safety checks (no order placed)";
     } else if (res.verdict === "REQUIRE_HUMAN_APPROVAL") {
@@ -788,7 +796,7 @@
         action,
         symbol: $("ordSymbol").value,
         side: state.side,
-        quantity: Number($("ordQty").value),
+        quantity: $("ordQty").value,
         client_order_id: $("ordClientId").value.trim(),
         order_type: $("ordType").value,
         strategy_id: "desk",

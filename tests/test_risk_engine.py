@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -119,6 +120,50 @@ def test_single_writer_lock_blocks_second_engine(tmp_path: Path) -> None:
             dec = second.check(_order("ord-second"), _account(), {"AAPL": Decimal("200")})
             assert not dec.approved
             assert "risk engine unavailable" in dec.reasons[0]
+            assert first.check(_order("first"), _account(), {"AAPL": Decimal("200")}).approved
+            checkpoint = (tmp_path / "risk_state.json").read_bytes()
+            second.portfolio_status(_account(), {})
+            assert (tmp_path / "risk_state.json").read_bytes() == checkpoint
+
+
+def test_final_checkpoint_failure_never_authorizes_submission(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _make_config(tmp_path)
+    with DefaultRiskEngine(cfg, clock=lambda: SESSION_TIME) as engine:
+        engine.set_start_of_day_equity("acct-1", Decimal("100000"), SESSION_TIME.date())
+        persist = engine.store.save
+
+        def fail_final_checkpoint(state):
+            if state.pending is None:
+                raise OSError("checkpoint unavailable")
+            persist(state)
+
+        monkeypatch.setattr(engine.store, "save", fail_final_checkpoint)
+        decision = engine.check(_order(), _account(), {"AAPL": Decimal("200")})
+        assert not decision.approved and "reconcile" in decision.reasons[0]
+        assert engine.fatal_reason and decision.audit_hash
+        engine.portfolio_status(_account(), {})
+    with DefaultRiskEngine(cfg, clock=lambda: SESSION_TIME) as recovered:
+        assert recovered.fatal_reason and "incomplete transaction" in recovered.fatal_reason
+
+
+def test_soft_cap_approval_tracks_exact_proposal_and_is_consumed(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    cfg = cfg.model_copy(update={"limits": cfg.limits.model_copy(update={"soft_notional_limit": Decimal("100")})})
+    prices = {"AAPL": Decimal("200"), "MSFT": Decimal("200")}
+    with DefaultRiskEngine(cfg, clock=lambda: SESSION_TIME) as engine:
+        engine.set_start_of_day_equity("acct-1", Decimal("100000"), SESSION_TIME.date())
+        original = _order(qty=2)
+        pending = engine.check_dry_run(original, _account(), prices)
+        assert pending.approval_token
+        engine.approve_hitl(pending.approval_token, actor="reviewer")
+        changed = engine.check_dry_run(_order(inst=MSFT, qty=2), _account(), prices)
+        assert changed.requires_human_approval and changed.approval_token != pending.approval_token
+        assert engine.check_dry_run(_order(qty=3), _account(), prices).requires_human_approval
+        assert engine.check_dry_run(original, _account(), prices).approved
+        assert engine.check(original, _account(), prices).approved
+        assert engine.pending_hitl_approvals() == []
+        assert engine.withdraw_approval(original.client_order_id, reason="simulated pre-send withdrawal")
+        assert engine.check(original, _account(), prices).requires_human_approval
 
 
 def test_duplicate_stale_unpriced_and_holiday_gates(tmp_path: Path) -> None:
@@ -205,8 +250,6 @@ def test_tampered_audit_log_fails_closed_on_restart(tmp_path: Path) -> None:
 
 
 def test_drawdown_halt_and_strict_config_forbids_typos(tmp_path: Path) -> None:
-    import pytest
-
     from tradegate.risk.config import ConfigError, parse_config
 
     with pytest.raises(ConfigError):

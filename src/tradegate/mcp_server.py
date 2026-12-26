@@ -64,11 +64,11 @@ def build_gateway_from_env(
 
     broker: BrokerAdapter
     if resolved_broker_kind in ("local", "paper", "local-paper"):
-        cash = initial_cash or Decimal(os.environ.get("TRADEGATE_INITIAL_CASH", "100000"))
+        cash = initial_cash if initial_cash is not None else Decimal(os.environ.get("TRADEGATE_INITIAL_CASH", "100000"))
         prices: dict[str, Decimal] = {}
         raw_prices = os.environ.get("TRADEGATE_PRICES")
         if raw_prices:
-            parsed = json.loads(raw_prices)
+            parsed = json.loads(raw_prices, parse_float=Decimal)
             prices = {str(k).upper(): Decimal(str(v)) for k, v in parsed.items()}
         broker = LocalPaperBroker(
             db_path=resolved_state_dir / "paper_broker.sqlite3",
@@ -218,8 +218,8 @@ def run_mcp_stdio(
         broker_kind=broker_kind,
         initial_cash=initial_cash,
     )
-    server = create_mcp_server(gateway)
     try:
+        server = create_mcp_server(gateway)
         server.run(transport="stdio")
     finally:
         gateway.close()

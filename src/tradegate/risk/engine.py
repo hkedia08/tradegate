@@ -139,9 +139,7 @@ class DefaultRiskEngine:
         self._fatal: str | None = None
         self._no_sell_credit: set[str] = set()
         self._hitl_pending: dict[str, dict[str, Any]] = {}
-        self._hitl_approved: dict[str, str] = {}
-        self._hitl_approved_coids: dict[str, str] = {}
-        self._agent_approvals: dict[str, tuple[object, ...]] = {}
+        self._hitl_approved: dict[str, tuple[object, ...]] = {}
         self._process_lock: ProcessLock | None = None
         self.state = RiskState()
         self._startup()
@@ -296,11 +294,7 @@ class DefaultRiskEngine:
                     "reason": clean_reason,
                 },
             )
-            if pending["agent_binding"] is not None:
-                self._agent_approvals[coid] = pending["agent_binding"]
-            else:
-                self._hitl_approved[clean_token] = clean_actor
-                self._hitl_approved_coids[coid] = clean_token
+            self._hitl_approved[coid] = pending["binding"]
             return {
                 "approved": True,
                 "approval_token": clean_token,
@@ -313,15 +307,14 @@ class DefaultRiskEngine:
     def pending_hitl_approvals(self) -> list[dict[str, Any]]:
         """Return currently pending human-in-the-loop soft-cap approval requests."""
         with self._lock:
-            return [{k: v for k, v in item.items() if k != "agent_binding"} for item in self._hitl_pending.values()]
+            return [{k: v for k, v in item.items() if k != "binding"} for item in self._hitl_pending.values()]
 
-    def _is_hitl_authorized(self, order: Order) -> bool:
-        if order.client_order_id in self._hitl_approved_coids:
+    def _is_hitl_authorized(self, order: Order, binding: tuple[object, ...]) -> bool:
+        if self._hitl_approved.get(order.client_order_id) == binding:
             return True
-        if order.tag and order.tag.startswith("hitl_approved:"):
+        if order.agent_id is None and order.tag and order.tag.startswith("hitl_approved:"):
             supplied = order.tag.removeprefix("hitl_approved:").strip()
-            if supplied and (supplied in self._hitl_approved or supplied in self.config.limits.hitl_approval_tokens):
-                return True
+            return supplied in self.config.limits.hitl_approval_tokens
         return False
 
     def _issue_hitl_token(
@@ -331,17 +324,17 @@ class DefaultRiskEngine:
         now: datetime,
         *,
         review: HumanReview,
-        binding: tuple[object, ...] | None,
+        binding: tuple[object, ...],
     ) -> str:
         for tok, existing in self._hitl_pending.items():
-            if existing["client_order_id"] == ctx.order.client_order_id and existing["agent_binding"] == binding:
+            if existing["client_order_id"] == ctx.order.client_order_id and existing["binding"] == binding:
                 return tok
         token = f"hitl-{secrets.token_hex(6)}"
         self._hitl_pending[token] = {
             "approval_token": token,
             "client_order_id": ctx.order.client_order_id,
             "agent_id": ctx.order.agent_id,
-            "agent_binding": binding,
+            "binding": binding,
             "symbol": ctx.order.instrument.symbol,
             "market": ctx.order.instrument.market.value,
             "side": ctx.order.side.value,
@@ -401,8 +394,10 @@ class DefaultRiskEngine:
 
     def portfolio_status(self, account: AccountSnapshot, prices: dict[str, Decimal]) -> PortfolioRiskStatus:
         with self._lock:
-            status, _ = self._observe(account, prices, self._clock())
-            self._save()
+            # A failed writer (including a second engine without the lock) must never checkpoint stale state.
+            status, _ = self._observe(account, prices, self._clock(), mutate=self._fatal is None)
+            if not self._fatal:
+                self._save()
             return status
 
     def on_fill(self, fill: Fill) -> None:
@@ -872,28 +867,20 @@ class DefaultRiskEngine:
                     effective_notional, account.currency, agent_threshold, "human_review_notional", order.agent_id
                 )
             binding = (
-                (
-                    order.agent_id,
-                    account.account_id,
-                    order.instrument,
-                    order.strategy_id,
-                    order.side,
-                    order.order_type,
-                    order.limit_price,
-                    order.quantity,
-                    approved_qty,
-                    effective_notional,
-                    account.currency,
-                )
-                if role is not None
-                else None
+                order.agent_id,
+                account.account_id,
+                order.mode,
+                order.instrument,
+                order.strategy_id,
+                order.side,
+                order.order_type,
+                order.limit_price,
+                order.quantity,
+                approved_qty,
+                effective_notional,
+                account.currency,
             )
-            authorized = (
-                self._agent_approvals.get(order.client_order_id) == binding
-                if binding is not None
-                else self._is_hitl_authorized(order)
-            )
-            if review is not None and not authorized:
+            if review is not None and not self._is_hitl_authorized(order, binding):
                 hitl_token = self._issue_hitl_token(ctx, approved_qty, now, review=review, binding=binding)
                 adjusted = approved_qty if approved_qty != order.quantity else None
                 hitl_reason = (
@@ -925,7 +912,10 @@ class DefaultRiskEngine:
                 self._record_approval(ctx, approved_qty, now)
                 if order.agent_id is not None and agent_debit is not None:
                     self.state.agent_orders[order.client_order_id] = (order.agent_id, account.currency, agent_debit)
-                    self._agent_approvals.pop(order.client_order_id, None)
+                self._hitl_approved.pop(order.client_order_id, None)
+                for token, pending in list(self._hitl_pending.items()):
+                    if pending["client_order_id"] == order.client_order_id:
+                        del self._hitl_pending[token]
 
         metrics = self._metrics(ctx, approved_qty)
         if dry_run:
@@ -966,8 +956,13 @@ class DefaultRiskEngine:
             self._save()
         except Exception as exc:
             self._fail(f"risk state could not be persisted after audit: {exc}")
-            if order.agent_id is not None:
-                return RiskDecision(False, order, ("agent reservation could not be finalized; reconcile state",))
+            return RiskDecision(
+                False,
+                order,
+                ("reservation could not be finalized; reconcile state",),
+                audit_hash=str(record["hash"]),
+                warnings=status.warnings,
+            )
         return dataclasses.replace(decision, audit_hash=str(record["hash"]))
 
     def _rollback(

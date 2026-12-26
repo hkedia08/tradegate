@@ -321,13 +321,6 @@ class SandboxSession:
                 )
             latency_ms = round((time.perf_counter() - t0) * 1000, 3)
 
-            if res.get("fill") is not None:
-                executed_qty = res["fill"]["quantity"]
-            elif res.get("adjusted_quantity") is not None:
-                executed_qty = res["adjusted_quantity"]
-            else:
-                executed_qty = req.quantity if res["approved"] else 0
-
             return {
                 "kind": "order",
                 "action": req.action,
@@ -340,7 +333,8 @@ class SandboxSession:
                 "order_type": req.order_type,
                 "requested_quantity": res["requested_quantity"],
                 "adjusted_quantity": res["adjusted_quantity"],
-                "executed_quantity": executed_qty,
+                "executed_quantity": res["fill"]["quantity"] if res.get("fill") else 0,
+                "status": res.get("status"),
                 "reasons": res["reasons"],
                 "warnings": res["warnings"],
                 "fill": res.get("fill"),

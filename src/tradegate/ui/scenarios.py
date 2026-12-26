@@ -43,7 +43,9 @@ def classify_order_verdict(action: str, result: dict[str, Any]) -> str:
     if not approved:
         return "BLOCKED"
     if not result.get("submitted"):
-        return "REJECTED"
+        return "UNKNOWN" if result.get("status") == "UNKNOWN" else "REJECTED"
+    if not result.get("fill"):
+        return "SUBMITTED"
     return "DOWNSIZED_AND_FILLED" if adjusted else "APPROVED_AND_FILLED"
 
 

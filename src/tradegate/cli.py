@@ -117,7 +117,7 @@ def _cmd_proxy(args: argparse.Namespace) -> int:
         return 2
     prices: dict[str, Decimal] = {}
     if args.prices:
-        raw_prices = json.loads(args.prices)
+        raw_prices = json.loads(args.prices, parse_float=Decimal)
         prices = {str(k).upper(): Decimal(str(v)) for k, v in raw_prices.items()}
     return run_proxy_cli(
         policy_path=args.policy,
