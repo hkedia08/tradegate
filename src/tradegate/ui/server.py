@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 from pydantic import AnyHttpUrl, TypeAdapter, ValidationError
 
 from tradegate.risk.kill_switch import KillSwitchError
+from tradegate.saas.config import is_loopback_host
 from tradegate.saas.http import SaasRouter, SaasService
 
 from .ai import DraftError, GoalDrafter
@@ -246,8 +247,9 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
         return morsel.value if morsel is not None else None
 
     def _resolve_session(self) -> tuple[SandboxSession, str | None]:
-        sess, cookie = self.server.provider.resolve(self._extract_cookie_sid())
-        if cookie is not None:
+        previous = self._extract_cookie_sid()
+        sess, cookie = self.server.provider.resolve(previous)
+        if cookie and cookie.partition(";")[0] != f"{SESSION_COOKIE_NAME}={previous}":
             self.server.metrics.record_session_created()
         return sess, cookie
 
@@ -492,20 +494,20 @@ def create_ui_server(
 
     Sign-in is read from ``SAAS_*`` environment variables unless ``saas_router`` is supplied.
     """
-    provider: SessionProvider
-    if multi_session:
-        if state_dir is not None:
-            raise ValueError("--multi-session cannot be combined with --state-dir")
-        provider = SessionManager(max_sessions=max_sessions, idle_ttl_seconds=session_ttl_seconds)
-    else:
-        provider = SingleSessionProvider(SandboxSession(state_dir=state_dir))
-
+    router = saas_router if saas_router is not None else SaasRouter(SaasService.from_env())
+    provider: SessionProvider | None = None
     try:
-        return TradeGateUIServer((host, port), provider=provider, saas_router=saas_router)
+        if multi_session or router.enabled or not is_loopback_host(host):
+            if state_dir is not None:
+                raise ValueError("--state-dir is only for single-user loopback mode without sign-in or --multi-session")
+            provider = SessionManager(max_sessions=max_sessions, idle_ttl_seconds=session_ttl_seconds)
+        else:
+            provider = SingleSessionProvider(SandboxSession(state_dir=state_dir))
+        return TradeGateUIServer((host, port), provider=provider, saas_router=router)
     except Exception:
-        provider.close()
-        if saas_router is not None:
-            saas_router.close()
+        if provider is not None:
+            provider.close()
+        router.close()
         raise
 
 

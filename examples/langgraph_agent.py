@@ -24,6 +24,7 @@ def make_guarded_trade_node(gateway: TradeGateway):
             order_type=proposal.get("order_type", "MARKET"),
             limit_price=proposal.get("limit_price"),
             strategy_id=state.get("agent_id", "langgraph-trader"),
+            agent_id=state.get("agent_id"),
         )
         return {**state, "execution_result": verdict}
 

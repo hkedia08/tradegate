@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -19,6 +19,15 @@ STATE_VERSION = 1
 
 class RiskStateError(RuntimeError):
     """Raised when persisted risk state is unreadable; callers must fail closed."""
+
+
+def _canonical_fill_key(key: str) -> str:
+    # Older checkpoints kept the source offset rather than the UTC instant.
+    prefix, stamp = key.rsplit("|", 1)
+    filled_at = datetime.fromisoformat(stamp)
+    if filled_at.utcoffset() is None:
+        raise RiskStateError("fill timestamp must be timezone-aware")
+    return f"{prefix}|{filled_at.astimezone(UTC).isoformat()}"
 
 
 @dataclass
@@ -39,6 +48,7 @@ class OrderRecord:
     filled_quantity: Quantity = 0
     open: bool = True
     fill_keys: list[str] = field(default_factory=list)
+    sell_credit_revoked: bool = False
 
     @property
     def remaining(self) -> Quantity:
@@ -50,7 +60,9 @@ class OrderRecord:
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> OrderRecord:
-        return cls(
+        if not isinstance(data.get("open", True), bool) or not isinstance(data.get("sell_credit_revoked", False), bool):
+            raise RiskStateError("invalid reservation flags")
+        record = cls(
             client_order_id=data["client_order_id"],
             strategy_id=data["strategy_id"],
             market=data["market"],
@@ -65,9 +77,22 @@ class OrderRecord:
             est_cost=Decimal(data["est_cost"]),
             fingerprint=data["fingerprint"],
             filled_quantity=as_quantity(data.get("filled_quantity", 0)),
-            open=bool(data.get("open", True)),
-            fill_keys=[str(k) for k in data.get("fill_keys", [])],
+            open=data.get("open", True),
+            fill_keys=[_canonical_fill_key(k) for k in data.get("fill_keys", [])],
+            sell_credit_revoked=data.get("sell_credit_revoked", data["side"] == "SELL"),
         )
+        if (
+            record.quantity <= 0
+            or not 0 <= record.filled_quantity <= record.quantity
+            or not record.notional.is_finite()
+            or record.notional <= 0
+            or not record.est_cost.is_finite()
+            or record.est_cost < 0
+            or record.side not in ("BUY", "SELL")
+            or record.approved_at.utcoffset() is None
+        ):
+            raise RiskStateError("invalid order reservation")
+        return record
 
 
 @dataclass
@@ -154,7 +179,7 @@ class RiskStateStore:
             return RiskState.from_json(json.loads(self.path.read_text(encoding="utf-8")))
         except RiskStateError:
             raise
-        except (OSError, ValueError, KeyError, TypeError, ArithmeticError) as exc:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError, RecursionError) as exc:
             raise RiskStateError(f"risk state {self.path} is unreadable: {exc}") from exc
 
     @property

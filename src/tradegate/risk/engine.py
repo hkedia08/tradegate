@@ -41,7 +41,15 @@ from .config import RiskConfig
 from .kill_switch import KillSwitch, KillSwitchStatus
 from .market_hours import MarketClock, SessionHoursFn, TradingDayFn
 from .portfolio import PortfolioRiskStatus, evaluate_controls
-from .rules import GATE_RULES, SIZING_RULES, CheckContext, is_full_exit, min_notional_violation
+from .rules import (
+    GATE_RULES,
+    SIZING_RULES,
+    CheckContext,
+    is_full_exit,
+    min_notional_violation,
+    sell_fee_violation,
+    snapshot_time_violation,
+)
 from .state import AccountState, OrderRecord, RiskState, RiskStateError, RiskStateStore
 
 ZERO = Decimal("0")
@@ -79,7 +87,7 @@ def _fingerprint(account_id: str, order: Order) -> str:
 
 
 def _fill_key(fill: Fill) -> str:
-    return f"{fill.broker_order_id}|{fill.quantity}|{fill.price}|{fill.filled_at.isoformat()}"
+    return f"{fill.broker_order_id}|{fill.quantity}|{fill.price}|{fill.filled_at.astimezone(UTC).isoformat()}"
 
 
 def _order_payload(order: Order) -> dict[str, Any]:
@@ -137,7 +145,6 @@ class DefaultRiskEngine:
         self._clocks = {m: MarketClock(m, c, trading_day, session_hours) for m, c in self.config.markets.items()}
         self._config_fp = self.config.fingerprint()
         self._fatal: str | None = None
-        self._no_sell_credit: set[str] = set()
         self._hitl_pending: dict[str, dict[str, Any]] = {}
         self._hitl_approved: dict[str, tuple[object, ...]] = {}
         self._process_lock: ProcessLock | None = None
@@ -395,7 +402,11 @@ class DefaultRiskEngine:
     def portfolio_status(self, account: AccountSnapshot, prices: dict[str, Decimal]) -> PortfolioRiskStatus:
         with self._lock:
             # A failed writer (including a second engine without the lock) must never checkpoint stale state.
-            status, _ = self._observe(account, prices, self._clock(), mutate=self._fatal is None)
+            now = self._clock()
+            issue = snapshot_time_violation(account, now, self.config.limits)
+            status, _, _ = self._observe(account, prices, now, mutate=not (self._fatal or issue))
+            if issue:
+                return dataclasses.replace(status, warnings=(*status.warnings, issue))
             if not self._fatal:
                 self._save()
             return status
@@ -504,7 +515,11 @@ class DefaultRiskEngine:
     def revoke_sell_credit(self, client_order_id: str) -> None:
         """Mark a sell so it never funds buys under ``limits.credit_pending_sells``."""
         with self._lock:
-            self._no_sell_credit.add(client_order_id)
+            self._require_healthy()
+            found = self._find_record(client_order_id)
+            if found and found[1].side == Side.SELL.value and not found[1].sell_credit_revoked:
+                found[1].sell_credit_revoked = True
+                self._commit("sell_credit_revoked", {"client_order_id": client_order_id})
 
     def withdraw_approval(self, client_order_id: str, reason: str) -> bool:
         """Forget an approval whose order provably never left the process."""
@@ -623,10 +638,15 @@ class DefaultRiskEngine:
         now: datetime,
         *,
         mutate: bool = True,
-    ) -> tuple[PortfolioRiskStatus, Valuation]:
+    ) -> tuple[PortfolioRiskStatus, Valuation, AccountState]:
         cfg = self.config.portfolio
-        base_acct = self.state.account(account.account_id)
-        acct = base_acct if mutate else copy.deepcopy(base_acct)
+        if not account.equity.is_finite() or not account.cash.is_finite():
+            raise ValueError("account equity and cash must be finite")
+        acct = (
+            self.state.account(account.account_id)
+            if mutate
+            else copy.deepcopy(self.state.accounts.get(account.account_id, AccountState()))
+        )
         today = self._risk_day(now)
         equity = account.equity
         if acct.sod_day != today:
@@ -642,8 +662,7 @@ class DefaultRiskEngine:
             acct.equity_history[today] = equity
             for old in sorted(acct.equity_history)[: -cfg.equity_history_days]:
                 del acct.equity_history[old]
-        if mutate:
-            self._prune_records(acct, now)
+        self._prune_records(acct, now)
         valuation = self._valuation(account, prices)
         values, _, _, missing = valuation
         warnings = [f"valuation: no price for {k}; valued at avg cost" for k in missing]
@@ -681,12 +700,18 @@ class DefaultRiskEngine:
             if status.kill_switch_required and not self.kill_switch_active():
                 reason = "; ".join(status.buy_block_reasons) or "portfolio control breach"
                 self.kill_switch.activate(f"auto: {reason}", actor="risk_engine", source="portfolio_control")
-        return status, valuation
+        return status, valuation, acct
 
     def _prune_records(self, acct: AccountState, now: datetime) -> None:
         retention = timedelta(days=self.config.paths.order_record_retention_days)
+        today = {market.value: now.astimezone(clock.tz).date() for market, clock in self._clocks.items()}
         for cid, record in list(acct.orders.items()):
-            if not record.open and now - record.approved_at > retention:
+            # An MOO order can be submitted days before the trading day whose caps it consumes.
+            if (
+                not record.open
+                and now - record.approved_at > retention
+                and record.trading_day < today.get(record.market, now.date())
+            ):
                 del acct.orders[cid]
 
     def _reject_early(
@@ -747,15 +772,9 @@ class DefaultRiskEngine:
     def _agent_notional(self, ctx: CheckContext, qty: Quantity) -> Decimal:
         with localcontext(prec=96) as decimal_context:
             decimal_context.traps[Inexact] = True
-            if ctx.ref_price_local is None or ctx.fx is None:
+            if ctx.unit_price_local is None or ctx.fx is None:
                 raise RiskStateError("agent notional requires a reference price and FX rate")
-            if ctx.order.limit_price is not None and ctx.order.limit_price > 0:
-                price = ctx.order.limit_price
-            else:
-                price = ctx.ref_price_local
-                if ctx.is_buy:
-                    price *= ONE + self.config.limits.market_order_price_buffer_pct
-            return price * ctx.fx * qty
+            return ctx.unit_price_local * ctx.fx * qty
 
     def _check(
         self,
@@ -789,7 +808,10 @@ class DefaultRiskEngine:
             return self._reject_early(event, order, account, f"kill switch active: {why}")
 
         now = self._now_for(order)
-        status, valuation = self._observe(account, prices, now, mutate=not dry_run)
+        if not (order.mode is TradingMode.BACKTEST and self.config.use_order_time_in_backtest):
+            if issue := snapshot_time_violation(account, now, self.config.limits):
+                return self._reject_early(event, order, account, issue)
+        status, valuation, observed = self._observe(account, prices, now, mutate=not dry_run)
         if not dry_run and self.kill_switch_active():
             self._save()
             return self._reject_early(
@@ -811,7 +833,7 @@ class DefaultRiskEngine:
                 status.warnings,
             )
 
-        ctx = self._context(order, account, prices, now, status, valuation)
+        ctx = self._context(order, account, prices, now, status, valuation, observed)
 
         reasons = [r for rule in GATE_RULES for r in rule(ctx)]
         sizing_ready = ctx.unit_price is not None and ctx.fx is not None and ctx.equity > 0 and ctx.market is not None
@@ -830,7 +852,9 @@ class DefaultRiskEngine:
             if best > 0:
                 approved_qty = best
                 notes = [f"downsized {order.quantity} -> {best}: " + "; ".join(caps)]
-        if approved_qty is not None and (floor := min_notional_violation(ctx, approved_qty)):
+        if approved_qty is not None and (
+            floor := min_notional_violation(ctx, approved_qty) or sell_fee_violation(ctx, approved_qty)
+        ):
             reasons.append(floor)
             approved_qty = None
 
@@ -1006,9 +1030,9 @@ class DefaultRiskEngine:
         now: datetime,
         status: PortfolioRiskStatus,
         valuation: Valuation,
+        acct: AccountState,
     ) -> CheckContext:
         values, held, _, missing = valuation
-        acct = self.state.account(account.account_id)
         inst = order.instrument
         key = instrument_key(inst)
         today = self._risk_day(now)
@@ -1026,7 +1050,12 @@ class DefaultRiskEngine:
             if order.limit_price is not None and order.limit_price > 0:
                 unit_local = order.limit_price
             elif order.side is Side.BUY:
-                unit_local = ref * (ONE + self.config.limits.market_order_price_buffer_pct)
+                # A buy can round up an entire tick at execution, even for a sub-tick buffer.
+                with localcontext(prec=96) as decimal_context:
+                    decimal_context.traps[Inexact] = True
+                    unit_local = ref * (ONE + self.config.limits.market_order_price_buffer_pct)
+                    if inst.tick_size > 0 and (remainder := unit_local % inst.tick_size):
+                        unit_local += inst.tick_size - remainder
             else:
                 unit_local = ref
         unit = unit_local * fx if unit_local is not None and fx is not None else None
@@ -1118,7 +1147,7 @@ class DefaultRiskEngine:
                 r.side != Side.SELL.value
                 or r.order_type != OrderType.MOO.value
                 or r.remaining <= 0
-                or r.client_order_id in self._no_sell_credit
+                or r.sell_credit_revoked
                 or not timedelta(0) <= now - r.approved_at <= window
             ):
                 continue
@@ -1129,7 +1158,10 @@ class DefaultRiskEngine:
         return value, cash
 
     def _duplicate_reason(self, acct: AccountState, account_id: str, order: Order, now: datetime) -> str | None:
-        if order.client_order_id in self.state.agent_orders or self._find_record(order.client_order_id) is not None:
+        duplicate = order.client_order_id in acct.orders or any(
+            order.client_order_id in other.orders for name, other in self.state.accounts.items() if name != account_id
+        )
+        if order.client_order_id in self.state.agent_orders or duplicate:
             return f"duplicate: client_order_id {order.client_order_id!r} was already approved"
         window = timedelta(seconds=self.config.limits.duplicate_window_seconds)
         if window <= timedelta(0):

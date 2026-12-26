@@ -390,6 +390,7 @@ def build_mcp_config_payload() -> dict[str, Any]:
             "check_order",
             "submit_guarded_order",
             "get_portfolio_risk",
+            "get_agent_status",
             "verify_audit_chain",
             "trip_kill_switch",
             "release_kill_switch",

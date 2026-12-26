@@ -148,10 +148,9 @@ class LocalPaperBroker:
     ) -> None:
         if mode is TradingMode.LIVE:
             raise LiveEndpointRefusedError("LocalPaperBroker refuses LIVE mode.")
-        if initial_cash < ZERO:
-            raise ValueError("initial_cash must be non-negative")
+        if not initial_cash.is_finite() or initial_cash < ZERO:
+            raise ValueError("initial_cash must be finite and non-negative")
         self.mode = mode
-        self.currency = currency
         self.slippage_bps = slippage_bps
         self.fee_bps = fee_bps
         self.min_fee = min_fee
@@ -163,9 +162,13 @@ class LocalPaperBroker:
             Path(path_str).parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(path_str, check_same_thread=False, isolation_level=None, timeout=30.0)
         self._conn.executescript(_SCHEMA)
-        self.account_id = self._init_meta(account_id, initial_cash, currency)
-        if prices:
-            self.set_prices(prices)
+        try:
+            self.account_id, self.currency = self._init_meta(account_id, initial_cash, currency)
+            if prices:
+                self.set_prices(prices)
+        except (ValueError, ArithmeticError, sqlite3.Error):
+            self._conn.close()
+            raise
 
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
@@ -179,15 +182,17 @@ class LocalPaperBroker:
             else:
                 self._conn.execute("COMMIT")
 
-    def _init_meta(self, account_id: str, initial_cash: Decimal, currency: str) -> str:
+    def _init_meta(self, account_id: str, initial_cash: Decimal, currency: str) -> tuple[str, str]:
         with self._tx() as conn:
-            row = conn.execute("SELECT value FROM meta WHERE key = 'account_id'").fetchone()
-            if row is not None:
-                return str(row[0])
+            meta = dict(conn.execute("SELECT key, value FROM meta"))
+            if meta:
+                if not all(meta.get(key) for key in ("account_id", "currency", "cash")):
+                    raise ValueError("incomplete paper account metadata")
+                return meta["account_id"], meta["currency"]
             conn.execute("INSERT INTO meta (key, value) VALUES ('account_id', ?)", (account_id,))
             conn.execute("INSERT INTO meta (key, value) VALUES ('cash', ?)", (str(_money(initial_cash)),))
             conn.execute("INSERT INTO meta (key, value) VALUES ('currency', ?)", (currency,))
-            return account_id
+            return account_id, currency
 
     def close(self) -> None:
         with self._lock:
@@ -202,7 +207,7 @@ class LocalPaperBroker:
     # ------------------------------------------------------------ marks & helpers
 
     def set_price(self, symbol: str, price: Decimal) -> None:
-        if price <= ZERO:
+        if not price.is_finite() or price <= ZERO:
             raise ValueError(f"price must be positive for {symbol}, got {price}")
         now = self._clock().isoformat()
         with self._tx() as conn:
@@ -216,7 +221,7 @@ class LocalPaperBroker:
         now = self._clock().isoformat()
         with self._tx() as conn:
             for sym, price in prices.items():
-                if price <= ZERO:
+                if not price.is_finite() or price <= ZERO:
                     raise ValueError(f"price must be positive for {sym}, got {price}")
                 conn.execute(
                     "INSERT INTO marks (symbol, price, as_of) VALUES (?, ?, ?) "
@@ -279,6 +284,8 @@ class LocalPaperBroker:
             raise OrderRejectedError(
                 f"Order {order.client_order_id} mode {order.mode.value} != broker mode {self.mode.value}"
             )
+        if order.instrument.currency != self.currency:
+            raise OrderRejectedError("LocalPaperBroker cannot settle a different currency without FX conversion")
         if not is_valid_quantity(order.quantity, order.instrument):
             raise OrderRejectedError(f"Invalid quantity {order.quantity} for {order.instrument.symbol}")
 
@@ -367,6 +374,8 @@ class LocalPaperBroker:
                     raise OrderRejectedError(f"Cannot sell {order.quantity} {inst_key}; only {held_qty} held")
                 proceeds = _money(notional - fees)
                 new_cash = _money(cash + proceeds)
+                if new_cash < ZERO:
+                    raise OrderRejectedError("Insufficient cash to cover sell fees")
                 new_qty = as_quantity(Decimal(held_qty) - Decimal(order.quantity))
                 conn.execute("UPDATE meta SET value = ? WHERE key = 'cash'", (str(new_cash),))
                 if new_qty == 0:

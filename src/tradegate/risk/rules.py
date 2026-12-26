@@ -20,7 +20,7 @@ from decimal import Decimal
 from tradegate.core.models import AccountSnapshot, Order, OrderType, Side, TradingMode
 from tradegate.core.quantity import Quantity, is_valid_quantity
 
-from .config import MarketConfig, RiskConfig
+from .config import Limits, MarketConfig, RiskConfig
 from .market_hours import MarketClock, estimate_fees
 from .portfolio import PortfolioRiskStatus, _pct
 
@@ -178,16 +178,20 @@ def rule_order_age(ctx: CheckContext) -> list[str]:
         out.append(f"stale order: created {int(age.total_seconds())}s ago (max {limits.max_order_age_seconds}s)")
     elif -age > timedelta(seconds=limits.max_clock_skew_seconds):
         out.append(f"clock skew: order created {int(-age.total_seconds())}s in the future")
-    as_of = ctx.account.as_of
-    if as_of.tzinfo is None or as_of.utcoffset() is None:
-        out.append("account snapshot: as_of must be timezone-aware")
-        return out
-    snap_age = ctx.now - as_of
-    if snap_age > timedelta(seconds=limits.max_account_age_seconds):
-        out.append(f"account snapshot: {int(snap_age.total_seconds())}s old (max {limits.max_account_age_seconds}s)")
-    elif -snap_age > timedelta(seconds=limits.max_clock_skew_seconds):
-        out.append(f"account snapshot: as_of {int(-snap_age.total_seconds())}s in the future")
     return out
+
+
+def snapshot_time_violation(account: AccountSnapshot, now: datetime, limits: Limits) -> str | None:
+    """Check snapshot time before it can affect persistent portfolio controls."""
+    as_of = account.as_of
+    if as_of.tzinfo is None or as_of.utcoffset() is None:
+        return "account snapshot: as_of must be timezone-aware"
+    snap_age = now - as_of
+    if snap_age > timedelta(seconds=limits.max_account_age_seconds):
+        return f"account snapshot: {int(snap_age.total_seconds())}s old (max {limits.max_account_age_seconds}s)"
+    if -snap_age > timedelta(seconds=limits.max_clock_skew_seconds):
+        return f"account snapshot: as_of {int(-snap_age.total_seconds())}s in the future"
+    return None
 
 
 def rule_reconciliation(ctx: CheckContext) -> list[str]:
@@ -461,4 +465,14 @@ def min_notional_violation(ctx: CheckContext, qty: Quantity) -> str | None:
     floor = ctx.market.min_order_notional * ctx.fx
     if floor > 0 and ctx.notional(qty) < floor:
         return f"min notional: {ctx.notional(qty):.2f} is below {floor:.2f}"
+    return None
+
+
+def sell_fee_violation(ctx: CheckContext, qty: Quantity) -> str | None:
+    """Minimum fees can make smaller sales unsafe, so check after monotone sizing, even on full exits."""
+    if ctx.is_buy:
+        return None
+    shortfall = ctx.fees(qty) - ctx.notional(qty)
+    if shortfall > 0 and shortfall > ctx.cash - ctx.reserved_cash:
+        return f"cash: estimated sell fees exceed proceeds by {shortfall}; insufficient unreserved cash"
     return None

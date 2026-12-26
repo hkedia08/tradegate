@@ -50,9 +50,9 @@
 
     <div class="topbar-center">
       <div class="mode-switcher" role="tablist" aria-label="TradeGate workspace mode">
-        <button type="button" id="modePreflightBtn" class="active" role="tab" aria-selected="true">Order Preflight</button>
-        <button type="button" id="modeSandboxBtn" role="tab" aria-selected="false">Paper Sandbox</button>
-        <button type="button" id="modeWorkspaceBtn" role="tab" aria-selected="false">Team Workspace</button>
+        <button type="button" id="modePreflightBtn" class="active" role="tab" aria-controls="preflightView" aria-selected="true">Order Preflight</button>
+        <button type="button" id="modeSandboxBtn" role="tab" aria-controls="sandboxView" aria-selected="false" tabindex="-1">Paper Sandbox</button>
+        <button type="button" id="modeWorkspaceBtn" role="tab" aria-controls="workspaceView" aria-selected="false" tabindex="-1">Team Workspace</button>
       </div>
 
       <!-- DYNAMIC ISLAND KILL SWITCH (Paper Sandbox Demo only) -->
@@ -76,8 +76,9 @@
     </div>
   </header>
 
+  <main class="mode-content">
   <!-- PRIMARY VIEW: READ-ONLY CASH-EQUITY ORDER PREFLIGHT (100% IN-BROWSER) -->
-  <section id="preflightView" class="preflight-view" aria-label="Read-Only Order Preflight">
+  <section id="preflightView" class="preflight-view" role="tabpanel" aria-labelledby="modePreflightBtn">
     <div class="pf-intro">
       <div class="pf-intro-copy">
         <h1 class="pf-title">Check a trade before you place it</h1>
@@ -350,7 +351,7 @@
   </section>
 
   <!-- SECONDARY VIEW: HOSTED PAPER SANDBOX DEMO (SEPARATE FROM REAL PREFLIGHT) -->
-  <div id="sandboxView" class="sandbox-view" hidden>
+  <div id="sandboxView" class="sandbox-view" hidden role="tabpanel" aria-labelledby="modeSandboxBtn">
   <!-- HERO CHAOS AGENT ARENA BAR -->
   <section class="arena-hero" aria-label="Chaos Agent Arena">
     <div class="arena-copy">
@@ -378,7 +379,7 @@
   </section>
 
   <!-- 3-COLUMN WORKSPACE -->
-  <main class="grid">
+  <div class="grid">
     <!-- LEFT COLUMN: TABBED CHAOS ARENA / FULL SUITE / CUSTOM ORDER -->
     <section class="col">
       <div class="card" style="flex: 1;">
@@ -388,15 +389,15 @@
         </div>
 
         <div class="tab-bar-wrap">
-          <div class="segmented-tabs segmented-3" role="tablist">
-            <button type="button" id="tabChaosBtn" class="active" role="tab" aria-selected="true">Chaos (6)</button>
-            <button type="button" id="tabScenariosBtn" role="tab" aria-selected="false">Suite (8)</button>
-            <button type="button" id="tabOrderBtn" role="tab" aria-selected="false">Custom</button>
+          <div class="segmented-tabs segmented-3" role="tablist" aria-label="Sandbox tools">
+            <button type="button" id="tabChaosBtn" class="active" role="tab" aria-controls="paneChaos" aria-selected="true">Chaos (6)</button>
+            <button type="button" id="tabScenariosBtn" role="tab" aria-controls="paneScenarios" aria-selected="false" tabindex="-1">Suite (8)</button>
+            <button type="button" id="tabOrderBtn" role="tab" aria-controls="paneOrder" aria-selected="false" tabindex="-1">Custom</button>
           </div>
         </div>
 
         <!-- TAB 0: CHAOS AGENT ARENA (6 ROGUE ATTACKS) -->
-        <div class="tab-pane active" id="paneChaos">
+        <div class="tab-pane active" id="paneChaos" role="tabpanel" aria-labelledby="tabChaosBtn">
           <div class="scenario-list" id="chaosList">
             <button type="button" class="scenario-btn" data-scenario="chaos_fat_finger">
               <span class="scenario-num">C1</span>
@@ -455,7 +456,7 @@
         </div>
 
         <!-- TAB 1: CLASSIC 8 SCENARIOS -->
-        <div class="tab-pane" id="paneScenarios">
+        <div class="tab-pane" id="paneScenarios" role="tabpanel" aria-labelledby="tabScenariosBtn">
           <div class="scenario-list" id="scenarioList">
             <button type="button" class="scenario-btn" data-scenario="valid_buy">
               <span class="scenario-num">01</span>
@@ -532,7 +533,7 @@
         </div>
 
         <!-- TAB 2: CUSTOM ORDER TICKET -->
-        <div class="tab-pane" id="paneOrder">
+        <div class="tab-pane" id="paneOrder" role="tabpanel" aria-labelledby="tabOrderBtn">
           <form class="ticket-form" id="orderForm">
             <p class="ticket-hint">
               Place any paper trade and see how TradeGate checks it in real time. Try going over your 20% limit or open <strong>Rules</strong> to change limits first.
@@ -717,16 +718,17 @@
         <div class="audit-feed" id="auditFeed"></div>
       </div>
     </section>
-  </main>
+  </div>
   </div>
 
   <!-- TERTIARY VIEW: SIGNED-IN TEAM WORKSPACE (SERVER-SAVED, PAPER-ONLY GOVERNANCE RECORDS) -->
-  <section id="workspaceView" class="ws-view" aria-label="Team workspace" hidden>
+  <section id="workspaceView" class="ws-view" role="tabpanel" aria-labelledby="modeWorkspaceBtn" hidden>
     <div class="ws-live" id="wsLive" role="status" aria-live="polite"></div>
     <div id="wsRoot" class="ws-root">
       <div class="ws-card ws-center"><p class="ws-muted">Loading team workspace&hellip;</p></div>
     </div>
   </section>
+  </main>
   <footer class="site-links">
     <a href="/pricing">Pricing</a>
     <a href="/privacy">Privacy</a>

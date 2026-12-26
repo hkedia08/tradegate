@@ -1,8 +1,8 @@
 """Append-only, SHA-256 hash-chained JSONL audit log for every risk decision and control event.
 
 Each line carries ``seq``, ``prev_hash`` and ``hash`` (SHA-256 of the canonical
-record without ``hash``), so deletions, reordering, truncation, or edits are
-detectable with :func:`verify_audit_log`. Lines are flushed and fsynced before returning.
+record without ``hash``). Tail truncation also requires a trusted checkpoint.
+Lines are flushed and fsynced before returning.
 """
 
 from __future__ import annotations
@@ -73,6 +73,8 @@ class RiskAuditLog:
         return self._read_tail()[1]
 
     def append(self, event: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload.keys() & {"seq", "ts", "event", "prev_hash", "hash"}:
+            raise AuditLogError("audit payload contains a reserved record field")
         with self._lock:
             if self.path is None:
                 return self._append_locked(event, payload)
@@ -119,8 +121,11 @@ def iter_audit_log(path: str | os.PathLike[str]) -> Iterator[dict[str, Any]]:
             if not line.strip():
                 continue
             try:
-                yield json.loads(line)
-            except ValueError as exc:
+                record = json.loads(line)
+                if not isinstance(record, dict):
+                    raise ValueError("expected an audit record object")
+                yield record
+            except (ValueError, RecursionError) as exc:
                 raise AuditLogError(f"{target}:{number}: invalid JSON: {exc}") from exc
 
 
@@ -136,7 +141,10 @@ def verify_records(records: list[dict[str, Any]]) -> AuditVerification:
     problems: list[str] = []
     prev = GENESIS_HASH
     for index, record in enumerate(records, start=1):
-        if record.get("seq") != index:
+        if not isinstance(record, dict):
+            problems.append(f"record {index}: expected an audit record object")
+            continue
+        if type(record.get("seq")) is not int or record["seq"] != index:
             problems.append(f"record {index}: expected seq {index}, found {record.get('seq')}")
         if record.get("prev_hash") != prev:
             problems.append(f"record {index}: prev_hash does not match previous record hash")
@@ -148,10 +156,12 @@ def verify_records(records: list[dict[str, Any]]) -> AuditVerification:
 
 def verify_audit_log(path: str | os.PathLike[str]) -> AuditVerification:
     target = Path(path)
-    if not target.exists():
-        return AuditVerification(False, 0, (f"audit log not found: {target}",))
     try:
+        if not target.exists():
+            return AuditVerification(False, 0, (f"audit log not found: {target}",))
         records = list(iter_audit_log(target))
-    except AuditLogError as exc:
+        if not records:
+            return AuditVerification(False, 0, (f"audit log is empty: {target}",))
+        return verify_records(records)
+    except (AuditLogError, OSError, UnicodeError, RecursionError) as exc:
         return AuditVerification(False, 0, (str(exc),))
-    return verify_records(records)

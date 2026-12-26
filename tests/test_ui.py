@@ -1083,6 +1083,46 @@ def test_late_csv_read_cannot_restore_cleared_data_or_replace_paste(governance_p
     assert page.locator("#pfSymbolList option").count() == 0
 
 
+@pytest.mark.parametrize("width", [390, 1366])
+def test_accessible_mode_navigation(ui_server: tuple[str, Path], width: int) -> None:
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as pw:
+        if not Path(pw.chromium.executable_path).exists():
+            pytest.skip("Playwright Chromium not installed")
+        browser = pw.chromium.launch()
+        page = browser.new_page(viewport={"width": width, "height": 900})
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(ui_server[0])
+        main = page.get_by_role("main")
+        tabs = page.get_by_role("tablist", name="TradeGate workspace mode")
+        page.locator("#modePreflightBtn").focus()
+        for key, label in [
+            (None, "Order Preflight"),
+            ("ArrowRight", "Paper Sandbox"),
+            ("End", "Team Workspace"),
+            ("ArrowRight", "Order Preflight"),
+            ("ArrowLeft", "Team Workspace"),
+            ("Home", "Order Preflight"),
+        ]:
+            if key:
+                page.keyboard.press(key)
+            playwright.expect(main).to_have_count(1)
+            playwright.expect(main).to_be_visible()
+            tab = tabs.get_by_role("tab", name=label, selected=True)
+            playwright.expect(tab).to_be_focused()
+            assert tabs.locator('button:not([tabindex="-1"])').count() == 1
+            panel = main.get_by_role("tabpanel", name=label, exact=True)
+            playwright.expect(panel).to_be_visible()
+            assert tab.get_attribute("aria-controls") == panel.get_attribute("id")
+            assert panel.get_attribute("aria-labelledby") == tab.get_attribute("id")
+            assert main.locator(':scope > [role="tabpanel"]:visible').count() == 1
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert main.locator("#pfPreview").count() == 1
+        assert not errors
+        browser.close()
+
+
 def test_sandbox_resting_limit_shows_open_not_filled(ui_server: tuple[str, Path]) -> None:
     playwright = pytest.importorskip("playwright.sync_api")
     with playwright.sync_playwright() as pw:

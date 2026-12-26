@@ -147,6 +147,20 @@ html, body {
   gap: 12px;
 }
 
+.mode-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+
+.mode-switcher button:focus-visible,
+.segmented-tabs button:focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 2px;
+}
+
 .site-links {
   display: flex;
   justify-content: center;

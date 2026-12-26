@@ -8,10 +8,11 @@ import os
 import sys
 import tempfile
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from tradegate.alerts import validate_webhook_url
 from tradegate.brokers.local_paper import LocalPaperBroker
@@ -206,6 +207,12 @@ def run_sample_verification(config: RiskConfig) -> dict[str, Any]:
             clock=clock,
         )
         with TradeGateway(DefaultRiskEngine(isolated_cfg, clock=clock), broker, clock=clock) as gw:
+            # The isolated, empty fixture starts with a known opening balance, not an inferred baseline.
+            local = clock_utc.astimezone(ZoneInfo(isolated_cfg.portfolio.timezone))
+            opening_day = local.date()
+            if local.time() < isolated_cfg.portfolio.day_boundary:
+                opening_day -= timedelta(days=1)
+            gw.engine.set_start_of_day_equity(broker.account_id, profile["initial_cash"], opening_day)
             # Step 1: Valid paper order fills cleanly
             valid_res = gw.submit_guarded_order(
                 client_order_id="verify-valid-001",

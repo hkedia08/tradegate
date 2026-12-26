@@ -215,7 +215,8 @@ class TradeGateway:
                 agent_id=agent_id,
             )
             account = self.broker.get_account()
-            merged_prices = self._collect_prices(account, order.instrument, reference_price, prices)
+            # Caller estimates are for previews only. A reservation must use the execution adapter's marks.
+            merged_prices = self._collect_prices(account, order.instrument, None, None)
             decision = self.engine.check(order, account, merged_prices)
             if not decision.approved:
                 if decision.requires_human_approval:

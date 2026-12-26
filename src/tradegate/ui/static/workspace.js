@@ -343,17 +343,33 @@
     updateTopbar();
   }
 
+  function canApplyPoll(previous) {
+    if (!previous || previous !== state.detail || $("workspaceView").hidden) return false;
+    const root = $("wsRoot");
+    if (!root.querySelector('[data-ws-edited], input:focus, textarea:focus, select:focus, [aria-busy="true"]')) return true;
+    if (!$("wsRefreshNotice")) {
+      root.querySelector(".ws-header").append(h("p", {
+        id: "wsRefreshNotice", class: "ws-alert ws-alert-info", role: "status",
+        text: "New review activity. Finish editing, then select this workspace again to refresh. Refreshing clears unsaved changes.",
+      }));
+    }
+    return false;
+  }
+
   function startPolling() {
     stopPolling();
     state.pollTimer = window.setInterval(async () => {
       if (document.hidden || state.status !== "signed_in") return;
       const before = state.notifications.unread;
+      const previous = state.detail;
       await refreshNotifications();
       if (state.notifications.unread > before) {
         announce("New review activity in your workspaces.");
-        if (state.currentId && !$("workspaceView").hidden) {
+        if (canApplyPoll(previous)) {
           try {
-            applyDetail(await api("GET", `/api/saas/workspaces/${state.currentId}`));
+            const detail = await api("GET", `/api/saas/workspaces/${state.currentId}`);
+            // The user may have started editing or changed workspaces during the request.
+            if (canApplyPoll(previous)) applyDetail(detail);
           } catch {
             /* keep current view */
           }
@@ -491,7 +507,9 @@
 
   // ---------------------------------------------------------------- render: signed in
   function renderSignedIn() {
-    const wrap = h("div", { class: "ws-shell" });
+    // Track edits on this view only, including blurred decision notes outside forms.
+    const markEdited = () => wrap.setAttribute("data-ws-edited", "");
+    const wrap = h("div", { class: "ws-shell", oninput: markEdited, onchange: markEdited });
     const prefs = (state.account && state.account.preferences) || {};
     if (!prefs.onboarding_done) wrap.append(renderOnboarding());
     if (pendingInvite()) wrap.append(renderInviteBanner());

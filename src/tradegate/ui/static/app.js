@@ -122,21 +122,37 @@
     }
   }
 
+  function selectTab(button, active) {
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-selected", String(active));
+    button.tabIndex = active ? 0 : -1;
+  }
+
   function switchLeftTab(tab) {
-    const isChaos = tab === "chaos";
-    const isScen = tab === "scenarios";
-    const isOrder = tab === "order";
-    if ($("tabChaosBtn")) {
-      $("tabChaosBtn").classList.toggle("active", isChaos);
-      $("tabChaosBtn").setAttribute("aria-selected", String(isChaos));
-      $("paneChaos").classList.toggle("active", isChaos);
+    for (const name of ["Chaos", "Scenarios", "Order"]) {
+      const active = tab === name.toLowerCase();
+      selectTab($(`tab${name}Btn`), active);
+      $(`pane${name}`).classList.toggle("active", active);
     }
-    $("tabScenariosBtn").classList.toggle("active", isScen);
-    $("tabScenariosBtn").setAttribute("aria-selected", String(isScen));
-    $("paneScenarios").classList.toggle("active", isScen);
-    $("tabOrderBtn").classList.toggle("active", isOrder);
-    $("tabOrderBtn").setAttribute("aria-selected", String(isOrder));
-    $("paneOrder").classList.toggle("active", isOrder);
+  }
+
+  for (const list of document.querySelectorAll(".mode-switcher, .segmented-tabs")) {
+    list.addEventListener("keydown", (event) => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      const tabs = [...list.querySelectorAll('[role="tab"]:not(:disabled)')];
+      const index = tabs.indexOf(event.target);
+      if (index < 0) return;
+      const next = {
+        ArrowLeft: (index + tabs.length - 1) % tabs.length,
+        ArrowRight: (index + 1) % tabs.length,
+        Home: 0,
+        End: tabs.length - 1,
+      }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      tabs[next].focus();
+      tabs[next].click();
+    });
   }
 
   function updateOrderEstimate() {
@@ -1298,8 +1314,7 @@
     });
     Object.entries(buttons).forEach(([name, btn]) => {
       if (!btn) return;
-      btn.classList.toggle("active", name === resolved);
-      btn.setAttribute("aria-selected", String(name === resolved));
+      selectTab(btn, name === resolved);
     });
 
     document.querySelectorAll("[data-sandbox-only='1']").forEach((el) => {
@@ -2214,7 +2229,9 @@
       cancelDraft();
     }
     window.addEventListener("pagehide", stopAI);
-    $("modeSandboxBtn").addEventListener("click", stopAI);
+    document.addEventListener("tradegate:mode", (event) => {
+      if (event.detail.mode !== "preflight") stopAI();
+    });
     async function checkServerAvailability() {
       try {
         const response = await fetch("/api/preflight/ai/status", {

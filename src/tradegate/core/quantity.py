@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from decimal import ROUND_FLOOR, Decimal, InvalidOperation
+from decimal import ROUND_FLOOR, Decimal, InvalidOperation, localcontext
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -18,6 +18,7 @@ def as_quantity(value: object) -> Quantity:
 
     Integral values always normalize to ``int``; genuinely fractional values
     normalize to ``Decimal`` with at most ``MAX_QTY_DECIMALS`` decimal places.
+    Never round an order or fill into a different tradeable quantity.
     """
     if isinstance(value, bool):
         raise TypeError("a quantity cannot be a bool")
@@ -36,12 +37,16 @@ def as_quantity(value: object) -> Quantity:
         raise TypeError(f"not a quantity: {value!r} ({type(value).__name__})")
     if not number.is_finite():
         raise ValueError(f"quantity must be finite, got {value!r}")
+    if number and number.adjusted() >= 28:
+        raise ValueError("quantity is outside the supported range")
     if number == number.to_integral_value():
         return int(number)
-    exponent = number.normalize().as_tuple().exponent
+    with localcontext(prec=max(28, len(number.as_tuple().digits))):
+        number = number.normalize()
+    exponent = number.as_tuple().exponent
     if isinstance(exponent, int) and -exponent > MAX_QTY_DECIMALS:
-        number = number.quantize(Decimal(1).scaleb(-MAX_QTY_DECIMALS))
-    return number.normalize()
+        raise ValueError(f"quantity allows at most {MAX_QTY_DECIMALS} decimal places")
+    return number
 
 
 def quantity_text(value: Quantity) -> str:
@@ -79,6 +84,8 @@ def is_valid_quantity(value: Quantity, instrument: Instrument) -> bool:
     if value <= 0:
         return False
     step = step_of(instrument)
+    if instrument.fractionable and step != step.quantize(Decimal(1).scaleb(-MAX_QTY_DECIMALS)):
+        return False
     quotient = Decimal(value) / step
     return quotient == quotient.to_integral_value()
 
@@ -89,11 +96,6 @@ def format_quantity(value: object, *, group: bool = False) -> str:
         q = as_quantity(value)
     except (TypeError, ValueError):
         return "-"
-    if not isinstance(q, int):
-        if q > 0:
-            q = as_quantity(q.quantize(DEFAULT_QTY_STEP, rounding=ROUND_FLOOR))
-        else:
-            q = as_quantity(-(-q).quantize(DEFAULT_QTY_STEP, rounding=ROUND_FLOOR))
     if isinstance(q, int):
         return f"{q:,}" if group else str(q)
     whole, _, frac = quantity_text(q).partition(".")

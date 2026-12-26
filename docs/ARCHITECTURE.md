@@ -286,9 +286,9 @@ When it is enabled:
   - It stores a policy fingerprint with each result.
   - Approval re-evaluates the proposal against the current budget inside the same database transaction, guarded by a workspace row lock and a status-checked update.
   - `tests/test_saas_concurrency.py` runs these races on SQLite and, when a disposable Postgres URL is supplied, on Postgres (CI uses a `postgres:16` service).
-- **Idempotency.** Submissions are idempotent per workspace through a client idempotency key. Used budget is computed as the sum of approved notional in the current budget epoch, so there is no counter to double-debit.
+- **Idempotency.** Submissions are idempotent per workspace through a client idempotency key. Used budget is computed as the sum of approved notional in the current budget epoch, so there is no counter to double-debit. Exports read one consistent snapshot, including the account, proposals, budgets and audit head.
 - **Audit.** Each workspace has its own `prev_hash` → `hash` SHA-256 chain over canonical JSON. All members can verify it in-app. When eligible, account export includes the workspace ID, actor ID and previous hash needed to recompute each event in ascending `seq` order.
-- **Deletion.** Deletion is scoped and confirmed. A solo workspace is deleted along with the account. The account cannot be deleted while it is the sole owner of a shared workspace. Shared histories keep the actor slot and show "Deleted account".
+- **Deletion.** Deletion locks workspaces in stable order before classifying ownership. Invitation acceptance locks the workspace before the invitation and rechecks validity. A solo workspace is deleted along with the account. The account cannot be deleted while it is the sole owner of a shared workspace. Shared histories keep the actor slot and show "Deleted account".
 - **Not connected to execution.** Approved records are never connected to `TradeGateway` or any broker adapter.
 
 #### Standalone commercial deployment

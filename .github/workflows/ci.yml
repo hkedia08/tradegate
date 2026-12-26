@@ -29,7 +29,7 @@ jobs:
         run: python -m pip install -e ".[dev]"
       - name: Lint and format check with ruff
         run: |
-          ruff check src tests
+          ruff check --output-format=github src tests
           ruff format --check src tests
       - name: Run pytest suite
         run: pytest
@@ -62,18 +62,13 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - name: Check regressions against the original public wheel on the QA ref
-        if: github.ref_name == 'qa/tradegate-20261226'
-        uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-          path: control
-          ref: af942d98133e9dc1811ecf065757e39f0ef3899f
       - name: Build and smoke-test the installed wheel without extras
         run: |
-          python -m pip wheel --no-deps --wheel-dir dist "${{ github.ref_name == 'qa/tradegate-20261226' && './control' || '.' }}"
+          python -m pip wheel --no-deps --wheel-dir dist .
           python -m pip install dist/*.whl
           cd "$RUNNER_TEMP"
+          tradegate init
+          tradegate doctor --config tradegate.toml --verify
           tradegate demo --keep-dir demo --json
           tradegate verify demo/audit.jsonl
           tradegate init --preset strict-sandbox

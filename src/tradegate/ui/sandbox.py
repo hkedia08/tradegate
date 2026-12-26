@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import secrets
 import shutil
@@ -473,7 +474,7 @@ class SessionManager:
             return len(self._sessions)
 
     def _evict_expired_locked(self, now: float) -> None:
-        expired = [sid for sid, item in self._sessions.items() if now - item.last_access > self.idle_ttl_seconds]
+        expired = [sid for sid, item in self._sessions.items() if now - item.last_access >= self.idle_ttl_seconds]
         for sid in expired:
             item = self._sessions.pop(sid)
             item.session.close()
@@ -498,10 +499,9 @@ class SessionManager:
             return new_sid, session, True
 
     def resolve(self, sid: str | None) -> tuple[SandboxSession, str | None]:
-        resolved_sid, sess, is_new = self.get_or_create(sid)
-        if not is_new:
-            return sess, None
-        ttl = int(self.idle_ttl_seconds)
+        resolved_sid, sess, _ = self.get_or_create(sid)
+        # Match the browser lifetime to the server's sliding idle timeout, not the first request.
+        ttl = math.ceil(self.idle_ttl_seconds)
         cookie_hdr = f"{SESSION_COOKIE_NAME}={resolved_sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age={ttl}"
         return sess, cookie_hdr
 

@@ -131,7 +131,7 @@ Swap `--broker-profile` for `zerodha` (India NSE/BSE INR + IST hours), `ibkr`, `
 
 ### Cryptographic Audit Verification
 
-Every startup, dry-run check, blocked attack, HITL escalation, approval, fill, and kill-switch transition is appended to `audit.jsonl` with `seq`, `prev_hash`, and `hash = SHA-256(canonical_json(record))`, flushed and fsynced. Verify any log independently (exits `0` if intact, `1` on any single-byte edit):
+Every startup, dry-run check, blocked attack, HITL escalation, approval, fill, and kill-switch transition is appended to `audit.jsonl` with `seq`, `prev_hash`, and `hash = SHA-256(canonical_json(record_without_hash))`, flushed and fsynced. Verify a nonempty log independently (exits `0` for a consistent chain, `1` for unreadable records or a broken chain). Detecting a missing suffix also requires a trusted prior sequence or head hash.
 
 ```bash
 tradegate verify tradegate_state/audit.jsonl
@@ -173,7 +173,7 @@ AI Agent / MCP Client (Claude Desktop, Cursor, Windsurf, OpenAI Agents, LangGrap
 ### Key controls
 
 - **Fail-closed pre-trade engine (`DefaultRiskEngine`):** 17 gate rules (mode, order sanity, restricted lists, exchange hours & holiday calendar, order/account snapshot staleness, duplicate `client_order_id` & fingerprint window, price collar, daily order count, stale open-order reconciliation, unpriced holdings, start-of-day baseline, durable persistence) and 8 monotone sizing rules (per-order notional, daily turnover, no shorting, per-instrument position weight, drawdown/vol-scaled gross exposure, cash + fee buffer, strategy allocation, sector weight).
-- **Monotone binary-search downsize:** Because every sizing rule is monotone in quantity, optional `allow_downsize=True` finds the exact largest tradeable increment (lot size or fractional `qty_step`) that satisfies all sizing limits simultaneously.
+- **Monotone binary-search downsize:** `allow_downsize=True` finds the largest tradeable increment that satisfies the sizing caps. Fractional steps finer than nine decimal places are rejected rather than rounded. Market buys reserve the buffered price rounded up to the next tick. Minimum-notional and sell-fee checks still apply after sizing.
 - **OS single-writer lock:** Holds a non-blocking OS file lock (`msvcrt` on Windows, `fcntl.flock` on POSIX) on `risk_state.json.engine.lock`; a second process targeting the same state file fails closed and rejects every order.
 - **Persistent latching kill switch:** Triggered programmatically, by drawdown/daily-loss breaches, by reconciliation failures (e.g., an unapproved or overfilled broker fill), or by dropping a flag file on disk. Deleting the flag file or state file never re-enables trading; clearing requires an explicit operator reset with a reasoned audit entry.
 - **Tamper-evident audit chain:** Every startup, dry-run check, decision, fill, close, and kill-switch transition is appended to `audit.jsonl` with `seq`, `prev_hash`, and `hash = SHA-256(canonical_json(record))`, flushed and fsynced. Startup verifies the chain and fails closed on edits, deletions, reordering, or truncation.
@@ -312,7 +312,7 @@ export SAAS_OIDC_CLIENT_SECRET="..."
 export SAAS_PUBLIC_ORIGIN="https://tradegate.example.com"        # exact external origin, no path
 export SAAS_DATABASE_URL="postgresql://user:pass@db.example.com/tradegate"   # dedicated database
 tradegate saas migrate            # optional: the server also migrates at startup
-tradegate ui --host 0.0.0.0 --no-browser
+tradegate ui --host 0.0.0.0 --no-browser --multi-session
 ```
 
 | Variable | Notes |
@@ -324,6 +324,8 @@ tradegate ui --host 0.0.0.0 --no-browser
 | `SAAS_DATABASE_URL` | Use `postgresql://…` in hosted deployments. `sqlite:///path` is fine for a single host. In-memory databases are refused. |
 
 If the configuration is partial or invalid, the server logs only the **names** of the problem variables and keeps sign-in disabled. It never falls back to a simulated sign-in or to in-memory storage.
+
+The hosted Paper Sandbox is separate from team records. Sign-in-enabled servers and non-loopback binds automatically isolate each browser with a sliding idle timeout. `--state-dir` is for single-user, loopback-only use without sign-in. A preview or a resting limit order has **zero executed shares** until a paper fill is reported.
 
 **Security model**
 
@@ -450,6 +452,8 @@ tradegate mcp --state-dir ./var/tradegate --broker alpaca-paper
 | `verify_audit_chain` | Verifies SHA-256 hash chain integrity of `audit.jsonl` from genesis to latest sequence. |
 | `trip_kill_switch` | Latches the emergency kill switch active with `reason` and `actor` logged to the hash chain. |
 | `release_kill_switch` | Clears a latched kill switch with an explicit operator `reason` (>= 5 chars) and `actor`. |
+
+Submitted paper orders use the adapter's marks, not caller estimates. Use `reference_price` only for `check_order` previews. Set `TRADEGATE_PRICES` for the local paper adapter. An explicit `--initial-cash 0` starts a new account with zero cash; reopening an existing SQLite account preserves its balance and currency.
 
 To enforce per-agent governance in the paper gateway, add the [`agents` policy block](docs/agent-policy.example.yaml) and pass a configured `agent_id` to order tools. An empty `allowed_sides` list is read-only. Caps, symbols, and human review tighten existing global checks. Approved submission reservations debit durable session budgets; dry runs and duplicate retries do not. For a per-agent MCP entry point, bind the profile with `TRADEGATE_AGENT_ID`; an ID by itself is not authentication. See the [architecture notes](docs/ARCHITECTURE.md#agent-governance-in-the-python-gateway) for approval and session semantics.
 

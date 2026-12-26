@@ -266,11 +266,14 @@ class SaasStore:
     def account(self, principal: Principal) -> dict[str, Any]:
         with self.engine.connect() as conn:
             user = conn.execute(select(db.users).where(db.users.c.id == principal.user_id)).first()
-            prefs = conn.execute(select(db.preferences).where(db.preferences.c.user_id == principal.user_id)).first()
-            billing = self.billing.summary(conn, principal.user_id)
-            unread = self._unread_count(conn, principal.user_id)
+            return self._account(conn, user)
+
+    def _account(self, conn: Connection, user: Any) -> dict[str, Any]:
         if user is None:
             raise AuthRequiredError("sign in required")
+        prefs = conn.execute(select(db.preferences).where(db.preferences.c.user_id == user.id)).first()
+        billing = self.billing.summary(conn, user.id)
+        unread = self._unread_count(conn, user.id)
         return {
             "display_name": user.display_name,
             "fallback_name": f"Member {user.id[:6]}",
@@ -933,19 +936,24 @@ class SaasStore:
         code = payload.get("code")
         if not isinstance(code, str) or not 16 <= len(code.strip()) <= 64:
             raise NotFoundError("invite is invalid or expired")
-        now = self.now()
+        token_hash = _sha256(code.strip())
         with self.engine.begin() as conn:
-            inv = conn.execute(
-                select(db.invites).where(db.invites.c.token_hash == _sha256(code.strip())).with_for_update()
-            ).first()
-            if inv is None or inv.used_at or inv.revoked_at or inv.expires_at <= now:
-                raise NotFoundError("invite is invalid or expired")
-            ws = conn.execute(
+            # Match revocation and deletion: lock the workspace first, then re-read the invite.
+            workspace_id = conn.execute(
                 select(db.workspaces.c.id)
-                .where(db.workspaces.c.id == inv.workspace_id, db.workspaces.c.product == self.product)
+                .join(db.invites, db.invites.c.workspace_id == db.workspaces.c.id)
+                .where(db.invites.c.token_hash == token_hash, db.workspaces.c.product == self.product)
+                .with_for_update(of=db.workspaces)
+            ).scalar_one_or_none()
+            if workspace_id is None:
+                raise NotFoundError("invite is invalid or expired")
+            inv = conn.execute(
+                select(db.invites)
+                .where(db.invites.c.token_hash == token_hash, db.invites.c.workspace_id == workspace_id)
                 .with_for_update()
             ).first()
-            if ws is None:
+            now = self.now()
+            if inv is None or inv.used_at or inv.revoked_at or inv.expires_at <= now:
                 raise NotFoundError("invite is invalid or expired")
             existing = conn.execute(
                 select(db.memberships).where(
@@ -1711,10 +1719,14 @@ class SaasStore:
 
     # ------------------------------------------------------------------ export and removal
     def export(self, principal: Principal) -> dict[str, Any]:
-        with self.engine.connect() as conn:
+        with self.engine.begin() as conn:
+            if conn.dialect.name == "postgresql":
+                conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            elif conn.dialect.name == "sqlite" and not conn.connection.driver_connection.in_transaction:
+                # Legacy sqlite3 does not begin a transaction for SELECTs unless the engine already did.
+                conn.exec_driver_sql("BEGIN")
             user = conn.execute(select(db.users).where(db.users.c.id == principal.user_id)).first()
-            if user is None:
-                raise AuthRequiredError("sign in required")
+            account = self._account(conn, user)
             memberships = (
                 conn.execute(
                     select(db.memberships.c.workspace_id).where(
@@ -1742,7 +1754,6 @@ class SaasStore:
                     db.auth_sessions.c.created_at, db.auth_sessions.c.last_seen_at, db.auth_sessions.c.expires_at
                 ).where(db.auth_sessions.c.user_id == principal.user_id)
             ).all()
-        account = self.account(principal)
         return {
             "format": "tradegate-workspace-export/v1",
             "product": self.product,
@@ -1757,8 +1768,10 @@ class SaasStore:
             "notes": "Holdings, preflight inputs, sandbox state and broker credentials are never stored server-side.",
         }
 
-    def _sole_owner_workspaces(self, conn: Connection, user_id: str) -> tuple[list[Any], list[Any], list[Any]]:
-        rows = conn.execute(
+    def _sole_owner_workspaces(
+        self, conn: Connection, user_id: str, *, lock: bool = False
+    ) -> tuple[list[Any], list[Any], list[Any]]:
+        memberships = (
             select(db.memberships, db.workspaces.c.name)
             .join(db.workspaces, db.workspaces.c.id == db.memberships.c.workspace_id)
             .where(
@@ -1766,7 +1779,16 @@ class SaasStore:
                 db.memberships.c.status == "active",
                 db.workspaces.c.product == self.product,
             )
-        ).all()
+        )
+        if lock:
+            # Take overlapping workspace locks in a stable order. Read roles and counts in fresh
+            # statements after any wait so a just-committed join or role change is visible.
+            conn.execute(
+                memberships.with_only_columns(db.memberships.c.workspace_id)
+                .order_by(db.memberships.c.workspace_id)
+                .with_for_update(of=db.workspaces)
+            ).all()
+        rows = conn.execute(memberships).all()
         delete_ws, blocking, leave = [], [], []
         for row in rows:
             if row.role == "owner" and self._active_owner_count(conn, row.workspace_id) <= 1:
@@ -1830,7 +1852,7 @@ class SaasStore:
         if payload.get("confirm") != "DELETE":
             raise SaasError("type DELETE to confirm account removal")
         with self.engine.begin() as conn:
-            delete_ws, blocking, leave = self._sole_owner_workspaces(conn, principal.user_id)
+            delete_ws, blocking, leave = self._sole_owner_workspaces(conn, principal.user_id, lock=True)
             if blocking:
                 names = ", ".join(r.name for r in blocking)
                 raise ConflictError(f"promote another owner or delete these workspaces first: {names}")
