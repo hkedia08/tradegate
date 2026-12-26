@@ -323,6 +323,12 @@ def test_signed_in_header_never_covers_brand_and_sections_stay_reachable(
         expect(locator).to_have_attribute("aria-selected", "true")
     expect(page.get_by_role("heading", name="Workspace policy")).to_be_visible()
 
+    page.locator("#modeSandboxBtn").click()
+    expect(page.locator("#ksActionBtn")).to_be_visible()
+    assert page.evaluate(_HEADER_PROBLEMS_JS)["problems"] == []
+    page.locator("#modeWorkspaceBtn").click()
+    expect(page.locator("#workspaceView")).to_be_visible()
+
     page.locator("#wsNotifBtn").click()
     expect(page.locator("#wsNotifDialog")).to_be_visible()
     page.locator("#wsNotifDialog").get_by_role("button", name="Close").click()

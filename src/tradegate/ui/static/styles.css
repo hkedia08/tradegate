@@ -1757,6 +1757,7 @@ dialog::backdrop {
 
 .topbar-center {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 10px;
@@ -2629,8 +2630,21 @@ dialog::backdrop {
   .topbar-right #wsAccountBtn { max-width: min(9.5rem, 100%); }
   .topbar .topbar-center { grid-area: center; width: 100%; }
   .brand-sub, #topModeChip { display: none; }
-  .mode-switcher { width: 100%; grid-auto-columns: 1fr; }
-  .mode-switcher button { min-height: 36px; font-size: 12px; padding: 0 6px; }
+  .mode-switcher { width: 100%; min-width: 0; grid-auto-columns: minmax(0, 1fr); border-radius: 18px; }
+  .mode-switcher button {
+    min-width: 0;
+    min-height: 44px;
+    height: auto;
+    padding: 4px;
+    border-radius: 14px;
+    font-size: 12px;
+    line-height: 1.25;
+    white-space: normal;
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+  }
+  .mode-switcher [aria-selected="true"]::before { display: none; }
+  .mode-switcher [aria-selected="true"] { text-decoration: underline; text-underline-offset: 3px; }
   .topbar-right button { min-height: 36px; padding: 0 10px; font-size: 12px; }
   .pf-intro { flex-direction: row; align-items: flex-start; gap: 10px; padding: 2px; }
   .pf-title { font-size: 16px; }
@@ -2772,13 +2786,37 @@ dialog::backdrop {
 @media (max-width: 1220px) {
   .shell { height: auto; overflow: auto; }
   .grid { grid-template-columns: 1fr; }
-  .topbar { grid-template-columns: 1fr; height: auto; padding: 12px 14px; }
+  .topbar { height: auto; }
   .topbar-right { justify-content: flex-start; flex-wrap: wrap; }
   .arena-hero { flex-direction: column; align-items: flex-start; }
   .retry-strip { grid-template-columns: repeat(3, 1fr); }
 }
 
-/* Three mode tabs must fit inside the header on the narrowest phones. */
-@media (max-width: 380px) {
-  .topbar .mode-switcher button { font-size: 11px; padding: 0 3px; letter-spacing: 0; }
+@media (min-width: 681px) and (max-width: 1220px) {
+  .topbar { grid-template-columns: minmax(0, 1fr); padding: 12px 14px; }
+}
+
+@media (min-width: 1221px) and (max-width: 1500px) {
+  .topbar:has(#wsAccountBtn:not([hidden])) #topModeChip { display: none; }
+}
+
+/* Give the emergency controls their own row instead of squeezing the mode tabs. */
+@media (max-width: 1900px) {
+  .topbar:has(.ks-island:not([hidden])) {
+    height: auto;
+    grid-template-columns: max-content minmax(0, 1fr);
+    grid-template-areas: "brand right" "center center";
+    padding-block: 10px;
+  }
+  .topbar:has(.ks-island:not([hidden])) .brand { grid-area: brand; }
+  .topbar:has(.ks-island:not([hidden])) .topbar-right { grid-area: right; flex-wrap: wrap; }
+  .topbar:has(.ks-island:not([hidden])) .topbar-center { grid-area: center; }
+}
+
+@media (max-width: 680px) {
+  .topbar:has(.ks-island:not([hidden])) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "brand" "center" "right";
+  }
+  .topbar:has(.ks-island:not([hidden])) .topbar-right { justify-content: flex-start; }
 }
