@@ -1356,6 +1356,7 @@
     let recorded = false;
     let activeDraft = null;
     let activeSetup = null;
+    let csvRead = 0;
 
     function profileKey() {
       return agent.value && $("pfCurrency").value ? `${agent.value}:${$("pfCurrency").value}` : "";
@@ -1613,8 +1614,8 @@
       const match = holdings.find((h) => h.symbol === symRes.symbol);
       if (match) {
         btn.hidden = false;
-        btn.textContent = `Use CSV LTP (${match.last_price})`;
-        btn.dataset.ltp = String(match.last_price);
+        btn.textContent = `Use CSV LTP (${match.priceText})`;
+        btn.dataset.ltp = match.priceText.replace(/^\+/, "");
       } else {
         btn.hidden = true;
         delete btn.dataset.ltp;
@@ -1688,9 +1689,8 @@
       const cur = res.currency;
       const m = res.metrics;
       const breachingSymbols = new Set(res.breaches.filter((b) => b.code === "MAX_POSITION_WEIGHT").map((b) => b.symbol));
-      const displayWeightAfter = (symbol, weight) => draft && breachingSymbols.has(symbol)
-        ? PF.formatBreachPct(weight, draft.maxPositionWeightPct)
-        : fmtPct(weight);
+      const displayWeightAfter = (symbol, weight) =>
+        res.breaches.find((b) => b.code === "MAX_POSITION_WEIGHT" && b.symbol === symbol)?.displayWeight || fmtPct(weight);
       const positionOver = draft && m && breachingSymbols.has(m.symbol);
       const cashBelow = draft && res.breaches.some((b) => b.code === "MIN_CASH_RESERVE");
       const weightAfter = m && displayWeightAfter(m.symbol, m.symWeightAfterPct);
@@ -1747,13 +1747,15 @@
         vNote += ` Goal limits for this check only: max ${cap} per holding, minimum cash ${reserve}.`;
         if (m) {
           vNote += Number.isFinite(m.symWeightAfterPct)
-            ? ` ${m.symbol} changes from ${fmtPct(m.symWeightBeforePct)} to ${weightAfter} of total equity${positionOver ? ` (${weightAfter} > ${cap} cap)` : ""}.`
+            ? ` ${m.symbol} changes from ${fmtPct(m.symWeightBeforePct)} to ${weightAfter} of total equity${positionOver && m.symWeightAfterPct > draft.maxPositionWeightPct ? ` (${weightAfter} > ${cap} cap)` : ""}.`
             : " Post-trade concentration is unavailable because equity is not positive.";
         }
       }
 
       if (m) {
-        vNote += ` Cash changes from ${cashBefore} to ${cashAfter}${cashBelow ? ` (${cashAfter} < ${fmtCur(draft.minCashReserve, cur)} reserve)` : ""}.`;
+        const reserve = cashBelow && fmtCur(draft.minCashReserve, cur);
+        const shortfall = cashBelow && (cashAfter === reserve ? "below reserve before rounding" : `${cashAfter} < ${reserve} reserve`);
+        vNote += ` Cash changes from ${cashBefore} to ${cashAfter}${shortfall ? ` (${shortfall})` : ""}.`;
         if (draft) {
           vNote += m.estimatedFee > 0
             ? ` The check deducts ${fee} in estimated fees/slippage.`
@@ -2024,19 +2026,25 @@
     $("pfCsvFile").addEventListener("change", async (ev) => {
       const file = ev.target.files?.[0];
       if (!file) return;
+      const read = ++csvRead;
+      ev.target.value = "";
+      $("pfCsvText").value = "";
+      refreshCsvPreview();
+      markResultStale();
       try {
         const text = await file.text();
+        if (read !== csvRead) return;
         $("pfCsvText").value = text;
-        ev.target.value = "";
         refreshCsvPreview();
         markResultStale();
         showToast(`Loaded ${file.name} locally in browser`);
       } catch (err) {
-        showToast(`Could not read CSV file: ${err.message}`);
+        if (read === csvRead) showToast(`Could not read CSV file: ${err.message}`);
       }
     });
 
     $("pfCsvText").addEventListener("input", () => {
+      csvRead++;
       refreshCsvPreview();
       markResultStale();
     });
@@ -2417,6 +2425,7 @@
     }
 
     $("pfClearBtn").addEventListener("click", () => {
+      csvRead++;
       stopAI();
       usage.clear();
       recorded = false;

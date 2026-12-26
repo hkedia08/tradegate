@@ -989,6 +989,25 @@ def governance_page(
         browser.close()
 
 
+def test_late_csv_read_cannot_restore_cleared_data_or_replace_paste(governance_page: Any) -> None:
+    page = governance_page
+    page.evaluate("""() => {
+      File.prototype.text = function () {
+        return new Promise(resolve => { window.finishRead = () => resolve("symbol,qty,ltp\\nOLD,1,1"); });
+      };
+    }""")
+    file = {"name": "fixture.csv", "mimeType": "text/csv", "buffer": b"fixture"}
+    page.set_input_files("#pfCsvFile", file)
+    page.fill("#pfCsvText", "symbol,qty,ltp\nNEW,1,1")
+    page.evaluate("window.finishRead()")
+    assert "NEW" in page.input_value("#pfCsvText")
+    page.set_input_files("#pfCsvFile", file)
+    page.click("#pfClearBtn")
+    page.evaluate("window.finishRead()")
+    assert not page.input_value("#pfCsvText")
+    assert page.inner_text("#pfCsvMeta") == "No CSV loaded"
+
+
 def test_agent_budgets_and_history(governance_page: Any, expected_preflight_requests: list[str]) -> None:
     page = governance_page
     expected_preflight_requests.append("/api/preflight/ai/status")
@@ -1832,6 +1851,42 @@ assert.strictEqual(pf.formatQty(0.12345678), "0.12345678");
 assert.strictEqual(pf.formatQty(0.00000001 + 0.00000002), "0.00000003");
 assert.strictEqual(pf.formatQty(0), "0");
 assert.strictEqual(pf.formatQty(1e-9), "1e-9");
+
+// No comparison epsilon may turn an oversell, a positive fraction or a small shortfall into zero.
+const precise = {{
+  currency: "USD", csvText: "symbol,qty,ltp\\nABC,1,1", availableCash: "1",
+  trade: {{ side: "BUY", symbol: "ABC", quantity: "1", price: "1.00000000000000000001" }},
+  limits: {{ maxOrderNotional: "1", maxPositionWeightPct: "100", maxOrderPctEquity: "50",
+             maxGrossExposurePct: "100", minCashReserve: "0" }},
+}};
+const over = pf.evaluatePreflight(precise);
+assert.deepStrictEqual(over.breaches.map(b => b.code), ["INSUFFICIENT_CASH", "MAX_POSITION_WEIGHT",
+  "MAX_ORDER_PCT_EQUITY", "MAX_ORDER_NOTIONAL", "MAX_GROSS_EXPOSURE", "MIN_CASH_RESERVE"]);
+assert.strictEqual(over.metrics.cashAfter, -1e-20);
+assert.doesNotThrow(() => JSON.stringify(over));
+const atCap = {{ ...precise, trade: {{ ...precise.trade, price: "1" }} }};
+assert.strictEqual(pf.evaluatePreflight(atCap).status, "WITHIN_LIMITS");
+assert.strictEqual(pf.evaluatePreflight({{ ...atCap, feeBps: "0.0000001" }}).status, "BREACH");
+const fractionalSell = pf.evaluatePreflight({{ ...precise,
+  trade: {{ side: "SELL", symbol: "ABC", quantity: "1.00000000000000000001", price: "1" }},
+}});
+assert.strictEqual(fractionalSell.metrics, null);
+assert.strictEqual(fractionalSell.breaches[0].code, "EXCEEDS_HELD_QUANTITY");
+const exactCash = pf.evaluatePreflight({{ ...precise, availableCash: "0.3", limits: {{ maxOrderNotional: "0.30" }},
+  trade: {{ side: "BUY", symbol: "ABC", quantity: "3", price: "0.1" }} }});
+assert.strictEqual(exactCash.metrics.cashAfter, 0);
+assert.strictEqual(exactCash.status, "WITHIN_LIMITS");
+for (const bad of [
+  "symbol,qty,ltp\\nABC,1,1,234", "symbol,qty,ltp,price\\nABC,1,10,1",
+  'symbol,qty,ltp\\nABC,1,"1,2"', 'symbol,qty,ltp\\nABC,1,1"2"',
+  'symbol,qty,ltp\\nABC,1,"1"2', "symbol,qty,ltp\\nABC,1,1 2",
+]) assert.strictEqual(pf.evaluatePreflight({{ ...precise, csvText: bad }}).status, "CANNOT_EVALUATE", bad);
+const grouped = pf.parseHoldingsCsv('symbol,qty,ltp\\nABC,1,"USD 1,234.50"', "USD");
+assert.strictEqual(grouped.holdings[0].last_price, 1234.5);
+const indian = pf.parseHoldingsCsv('symbol,qty,ltp\\nABC,1,"₹1,23,450.50"', "INR");
+assert.strictEqual(indian.holdings[0].last_price, 123450.5);
+assert.strictEqual(pf.evaluatePreflight({{ ...precise, csvText: "", csvResult: grouped,
+  currency: "INR" }}).status, "CANNOT_EVALUATE");
 
 console.log("PREFLIGHT_REGRESSION_OK");
 """

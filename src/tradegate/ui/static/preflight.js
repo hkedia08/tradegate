@@ -70,7 +70,7 @@
   function formatQty(val) {
     const n = Number(val);
     if (!Number.isFinite(n)) return "--";
-    if (Math.abs(n) <= 1e-12) return "0";
+    if (n === 0) return "0";
     if (Number.isInteger(n)) return n.toLocaleString("en-US");
     const fixed8 = n.toFixed(8).replace(/\.?0+$/, "");
     if (fixed8 !== "0" && fixed8 !== "-0") return fixed8;
@@ -108,6 +108,7 @@
   }
 
   function formatBreachPct(actual, cap) {
+    if (actual <= cap) return `above ${formatPct(cap)} (rounded)`;
     for (let decimals = 2; decimals <= 10; decimals += 2) {
       const displayed = formatPct(actual, decimals);
       if (displayed !== formatPct(cap, decimals)) return displayed;
@@ -136,8 +137,11 @@
   function formatCashAmount(value, currencyCode, signed = false) {
     if (!Number.isFinite(value)) return "--";
     const normalized = Number(value.toPrecision(15));
+    if (normalized && Math.abs(normalized) < 1e-10) {
+      return (signed && normalized > 0 ? "+" : "") + formatBreachAmount(normalized, 0, currencyCode);
+    }
     let decimals = 2;
-    while (decimals < 10 && Math.abs(normalized - roundDecimalHalfAway(normalized, decimals)) > 1e-10) {
+    while (decimals < 12 && normalized !== roundDecimalHalfAway(normalized, decimals)) {
       decimals += 2;
     }
     const rounded = roundDecimalHalfAway(normalized, decimals);
@@ -158,6 +162,8 @@
     let row = [];
     let field = "";
     let inQuotes = false;
+    let closedQuote = false;
+    let malformedQuote = false;
 
     for (let i = 0; i < clean.length; i++) {
       const ch = clean[i];
@@ -168,27 +174,33 @@
             i++;
           } else {
             inQuotes = false;
+            closedQuote = true;
           }
         } else {
           field += ch;
         }
       } else if (ch === '"') {
+        if (closedQuote || field.trim()) malformedQuote = true;
         inQuotes = true;
       } else if (ch === ",") {
+        closedQuote = false;
         row.push(field);
         field = "";
       } else if (ch === "\r") {
+        closedQuote = false;
         if (clean[i + 1] === "\n") i++;
         row.push(field);
         rows.push(row);
         row = [];
         field = "";
       } else if (ch === "\n") {
+        closedQuote = false;
         row.push(field);
         rows.push(row);
         row = [];
         field = "";
       } else {
+        if (closedQuote && ch.trim()) malformedQuote = true;
         field += ch;
       }
     }
@@ -196,7 +208,26 @@
       row.push(field);
       rows.push(row);
     }
-    return { rows, unclosedQuote: inQuotes };
+    return { rows, unclosedQuote: inQuotes, malformedQuote };
+  }
+
+  // Preserve entered digits for decisions. Number is only used for display and the public metrics.
+  const UNIT = 10n ** 32n;
+  function decimalText(text, currency) {
+    if (text.includes(",")) {
+      const [integer, fraction = ""] = text.split(".");
+      const whole = integer.replace(/^[+-]/, "");
+      const western = /^\d{1,3}(?:,\d{3})+$/.test(whole);
+      const indian = currency !== "USD" && /^\d{1,2}(?:,\d{2})+,\d{3}$/.test(whole);
+      if ((!western && !indian) || fraction.includes(",")) return null;
+      text = text.replace(/,/g, "");
+    }
+    return /^[+-]?(?:\d{1,32}(?:\.\d{1,32})?|\.\d{1,32})$/.test(text) ? text : null;
+  }
+
+  function units(text) {
+    const [whole, fraction = ""] = text.split(".");
+    return BigInt(whole + fraction.padEnd(32, "0"));
   }
 
   function parseNumericCell(raw, expectedCurrency) {
@@ -204,8 +235,8 @@
     if (!original) return { ok: false, empty: true, value: null, currencyConflict: null };
 
     let detectedCurrency = null;
-    if (/₹|\bINR\b|Rs\.?/i.test(original)) detectedCurrency = "INR";
-    if (/\$|\bUSD\b/i.test(original)) {
+    if (/₹|INR|Rs\.?/i.test(original)) detectedCurrency = "INR";
+    if (/\$|USD/i.test(original)) {
       detectedCurrency = detectedCurrency ? "MIXED" : "USD";
     }
 
@@ -216,20 +247,19 @@
       currencyConflict = `Value "${original}" uses ${detectedCurrency} while snapshot currency is ${expectedCurrency}`;
     }
 
-    const stripped = original
-      .replace(/[₹$,\s]/g, "")
-      .replace(/\b(INR|USD)\b/gi, "")
-      .replace(/^Rs\.?/i, "")
-      .trim();
+    const stripped = decimalText(
+      original.replace(/^(?:₹|\$|INR|USD|Rs\.?)\s*|\s*(?:₹|\$|INR|USD|Rs\.?)$/i, ""),
+      expectedCurrency || detectedCurrency
+    );
 
-    if (!stripped || !/^[+-]?(\d+(\.\d+)?|\.\d+)$/.test(stripped)) {
+    if (!stripped) {
       return { ok: false, empty: false, value: null, currencyConflict };
     }
     const num = Number(stripped);
     if (!Number.isFinite(num)) {
       return { ok: false, empty: false, value: null, currencyConflict };
     }
-    return { ok: true, empty: false, value: num, currencyConflict };
+    return { ok: true, empty: false, value: num, text: stripped, currencyConflict };
   }
 
   function mapHeaders(headerRow) {
@@ -282,10 +312,11 @@
       };
     }
 
-    const { rows, unclosedQuote } = parseCsvRows(csvText);
+    const { rows, unclosedQuote, malformedQuote } = parseCsvRows(csvText);
     if (unclosedQuote) {
       errors.push("Malformed CSV: unclosed quote detected.");
     }
+    if (malformedQuote) errors.push("Malformed CSV: quotes must enclose a complete field.");
 
     const nonEmptyRows = [];
     rows.forEach((r, idx) => {
@@ -310,6 +341,12 @@
 
     const headerInfo = mapHeaders(nonEmptyRows[0].cells);
     const { colIndex, format } = headerInfo;
+    const headers = nonEmptyRows[0].cells.map(normHeader);
+    for (const [field, aliases] of Object.entries(HEADER_ALIASES)) {
+      if (headers.filter((name) => aliases.includes(name)).length > 1) {
+        errors.push(`Ambiguous CSV: more than one column maps to ${field}. Keep only one.`);
+      }
+    }
 
     const requiredCols = ["symbol", "quantity", "last_price"];
     const missingRequired = requiredCols.filter((c) => colIndex[c] === undefined);
@@ -336,6 +373,10 @@
 
     for (let i = 1; i < nonEmptyRows.length; i++) {
       const { line, cells } = nonEmptyRows[i];
+      if (cells.length !== headers.length) {
+        errors.push(`Row ${line}: expected ${headers.length} columns, found ${cells.length}. Quote values containing commas.`);
+        continue;
+      }
       const symRes = normalizeEquitySymbol(cells[colIndex.symbol]);
       if (!symRes.ok) {
         errors.push(`Row ${line}: ${symRes.error}`);
@@ -413,8 +454,10 @@
           line,
           symbol: sym,
           quantity: qtyRes.value,
+          quantityText: qtyRes.text,
           average_price: avgPrice,
           last_price: ltpRes.value,
+          priceText: ltpRes.text,
           market_value: marketValue,
           unrealized_pnl: avgPrice !== null ? (ltpRes.value - avgPrice) * qtyRes.value : null,
         });
@@ -423,6 +466,7 @@
 
     return {
       ok: errors.length === 0 && holdings.length > 0,
+      currency,
       format,
       matchedHeaders: headerInfo.matchedNames,
       holdings,
@@ -436,9 +480,9 @@
   function parseOptionalNumber(raw, label, { allowZero = false, min = 0, max = Infinity } = {}) {
     const s = String(raw ?? "").trim();
     if (!s) return { provided: false, ok: true, value: null, error: null };
-    const cleaned = s.replace(/,/g, "");
-    if (!/^[+-]?(\d+(\.\d+)?|\.\d+)$/.test(cleaned)) {
-      return { provided: true, ok: false, value: null, error: `${label} must be a valid number.` };
+    const cleaned = decimalText(s);
+    if (!cleaned) {
+      return { provided: true, ok: false, value: null, error: `${label} must be a plain decimal with at most 32 digits on each side of the decimal point.` };
     }
     const n = Number(cleaned);
     if (!Number.isFinite(n)) {
@@ -452,10 +496,10 @@
         error: allowZero ? `${label} must be >= ${min}.` : `${label} must be > ${min}.`,
       };
     }
-    if (n > max) {
+    if (n > max || (Number.isSafeInteger(max) && units(cleaned) > BigInt(max) * UNIT)) {
       return { provided: true, ok: false, value: null, error: `${label} must be <= ${max}.` };
     }
-    return { provided: true, ok: true, value: n, error: null };
+    return { provided: true, ok: true, value: n, text: cleaned, error: null };
   }
 
   function parseRiskGoal(text, currency, natural = false) {
@@ -669,16 +713,20 @@
     const uncheckedLimits = [];
 
     const currency = input?.currency;
-    if (!currency || !CURRENCIES[currency]) {
+    if (currency !== "USD" && currency !== "INR") {
       blockers.push("Select an explicit snapshot currency (INR or USD). TradeGate will not guess currency.");
     }
 
-    const csvResult = input?.csvResult || parseHoldingsCsv(input?.csvText || "", currency);
+    const cached = input?.csvResult;
+    const csvResult = cached && cached.currency === currency ? cached : parseHoldingsCsv(input?.csvText || "", currency);
     if (csvResult.errors && csvResult.errors.length > 0) {
-      blockers.push(...csvResult.errors);
+      for (const error of csvResult.errors) blockers.push(error);
+    } else if (!csvResult.ok || !Array.isArray(csvResult.holdings) || !csvResult.holdings.length ||
+               csvResult.holdings.some((h) => !h?.quantityText || !h.priceText)) {
+      blockers.push("Load a valid holdings CSV for the selected currency.");
     }
     if (csvResult.warnings && csvResult.warnings.length > 0) {
-      warnings.push(...csvResult.warnings);
+      for (const warning of csvResult.warnings) warnings.push(warning);
     }
 
     const cashParsed = parseOptionalNumber(input?.availableCash, "Available cash", {
@@ -792,11 +840,20 @@
       };
     }
 
-    // Exact before/after portfolio math
+    // Quantity and price each have 32 decimal places. Include another 32 for fractional
+    // fee bps and four for the basis-point divisor. Never round or apply tolerances to limits.
+    const bpsUnit = 10000n * UNIT;
+    const cashUnit = UNIT * bpsUnit;
+    const moneyNumber = (value) => Number(`${value}e-100`);
+    const exceedsPercent = (amount, total, limit) => amount * 100n * UNIT > total * limit;
     const holdings = csvResult.holdings;
+    const values = new Map(holdings.map((h) => [h.symbol, units(h.quantityText) * units(h.priceText) * bpsUnit]));
+    const heldBefore = holdings.reduce((acc, h) => acc + values.get(h.symbol), 0n);
+    const balance = units(cashParsed.text) * cashUnit;
+    const before = balance + heldBefore;
     const cashBefore = cashParsed.value;
-    const holdingsValBefore = holdings.reduce((acc, h) => acc + h.market_value, 0);
-    const equityBefore = cashBefore + holdingsValBefore;
+    const holdingsValBefore = moneyNumber(heldBefore);
+    const equityBefore = moneyNumber(before);
 
     if (equityBefore <= 0) {
       return {
@@ -822,8 +879,13 @@
 
     const tradeQty = qtyParsed.value;
     const tradePrice = priceParsed.value;
-    const orderNotional = tradeQty * tradePrice;
-    const estimatedFee = orderNotional * (feeBps / 10000);
+    const requested = units(qtyParsed.text);
+    const owned = existing ? units(existing.quantityText) : 0n;
+    const product = requested * units(priceParsed.text);
+    const notional = product * bpsUnit;
+    const fee = product * units(feeBpsParsed.text || "0");
+    const orderNotional = moneyNumber(notional);
+    const estimatedFee = moneyNumber(fee);
     const orderPctEquity = (orderNotional / equityBefore) * 100;
 
     if (existing && Math.abs(tradePrice - existing.last_price) / existing.last_price > 0.0001) {
@@ -833,16 +895,14 @@
       );
     }
 
-    const EPS = 1e-9;
-
     // Long-only SELL bound: fail closed before fabricating short-sale proceeds or post-trade passes.
-    if (side === "SELL" && tradeQty > symQtyBefore + 1e-12) {
+    if (side === "SELL" && requested > owned) {
       breaches.push({
         code: "EXCEEDS_HELD_QUANTITY",
         symbol,
         classification: "NEW_BREACH",
         label: "Long-Only Sell Bound",
-        reason: `Proposed SELL of ${formatQty(tradeQty)} ${symbol} exceeds held quantity (${formatQty(symQtyBefore)}). Short selling is outside supported long-only cash equities; post-trade exposure and cash impact are omitted.`,
+        reason: `Proposed SELL of ${qtyParsed.text} ${symbol} exceeds held quantity (${existing?.quantityText || "0"}). Short selling is outside supported long-only cash equities; post-trade exposure and cash impact are omitted.`,
       });
       return {
         status: "BREACH",
@@ -864,31 +924,20 @@
       };
     }
 
-    let cashAfter;
-    let cashDelta;
-    let symQtyAfter;
-    let symValAfter;
-    let holdingsValAfter;
-    let equityAfter;
-
-    if (side === "BUY") {
-      cashDelta = -(orderNotional + estimatedFee);
-      cashAfter = cashBefore + cashDelta;
-      symQtyAfter = symQtyBefore + tradeQty;
-      symValAfter = symValBefore + orderNotional;
-      holdingsValAfter = holdingsValBefore + orderNotional;
-      equityAfter = cashAfter + holdingsValAfter;
-    } else {
-      // SELL (long-only cash equity; tradeQty <= symQtyBefore verified above)
-      cashDelta = orderNotional - estimatedFee;
-      cashAfter = cashBefore + cashDelta;
-      symQtyAfter = Math.max(0, symQtyBefore - tradeQty);
-      if (symQtyAfter <= 1e-12) symQtyAfter = 0;
-      const soldBookVal = existing ? tradeQty * existing.last_price : 0;
-      symValAfter = symQtyAfter === 0 ? 0 : Math.max(0, symValBefore - soldBookVal);
-      holdingsValAfter = Math.max(0, holdingsValBefore - soldBookVal);
-      equityAfter = cashAfter + holdingsValAfter;
-
+    const buying = side === "BUY";
+    const cashChange = (buying ? -notional : notional) - fee;
+    const balanceAfter = balance + cashChange;
+    const bookChange = buying ? notional : -requested * units(existing.priceText) * bpsUnit;
+    const heldAfter = heldBefore + bookChange;
+    const after = balanceAfter + heldAfter;
+    const symbolAfter = (values.get(symbol) || 0n) + bookChange;
+    const cashAfter = moneyNumber(balanceAfter);
+    const cashDelta = moneyNumber(cashChange);
+    const symQtyAfter = Number(`${buying ? owned + requested : owned - requested}e-32`);
+    const symValAfter = moneyNumber(symbolAfter);
+    const holdingsValAfter = moneyNumber(heldAfter);
+    const equityAfter = moneyNumber(after);
+    if (!buying) {
       checksPassed.push({
         code: "LONG_ONLY_SELL_OK",
         label: "Long-Only Sell Bound",
@@ -896,7 +945,7 @@
       });
     }
 
-    const equityAfterValid = equityAfter > EPS;
+    const equityAfterValid = after > 0n;
     const symWeightAfterPct = equityAfterValid ? (symValAfter / equityAfter) * 100 : NaN;
     const grossAfterPct = equityAfterValid ? (holdingsValAfter / equityAfter) * 100 : NaN;
 
@@ -911,9 +960,9 @@
 
     // Cash sufficiency for BUY
     if (side === "BUY") {
-      if (cashAfter < -EPS) {
+      if (balanceAfter < 0n) {
         const shortfall = Math.abs(cashAfter);
-        const totalCost = orderNotional + estimatedFee;
+        const totalCost = -cashDelta;
         const costText = formatCashAmount(totalCost, currency);
         const cashText = formatCashAmount(cashBefore, currency);
         const shortfallText = formatCashAmount(shortfall, currency);
@@ -980,17 +1029,20 @@
         // Already breached NON_POSITIVE_POST_TRADE_EQUITY; do not emit a false pass.
       } else {
         const cap = limPosPct.value;
-        const remainingHoldings = afterHoldings.filter((h) => h.qtyAfter > 1e-12);
+        const capUnits = units(limPosPct.text);
+        const remainingHoldings = afterHoldings.filter((h) => h.qtyAfter > 0);
         const posBreaches = [];
         const curedHoldings = [];
 
         for (const h of afterHoldings) {
-          const wasOver = h.weightBeforePct > cap + EPS;
-          const isRemaining = h.qtyAfter > 1e-12;
-          const isOverAfter = isRemaining && h.weightAfterPct > cap + EPS;
+          const oldValue = values.get(h.symbol) || 0n;
+          const newValue = h.symbol === symbol ? symbolAfter : oldValue;
+          const wasOver = exceedsPercent(oldValue, before, capUnits);
+          const isRemaining = h.qtyAfter > 0;
+          const isOverAfter = isRemaining && exceedsPercent(newValue, after, capUnits);
 
           if (isOverAfter) {
-            const deltaPct = h.weightAfterPct - h.weightBeforePct;
+            const delta = newValue * before - oldValue * after;
             const isTraded = h.symbol === symbol;
             const beforeStr = formatPct(h.weightBeforePct);
             const afterStr = formatBreachPct(h.weightAfterPct, cap);
@@ -1005,13 +1057,13 @@
               reason = isTraded
                 ? `New breach caused by proposed trade: ${h.symbol} rises from ${beforeStr} to ${afterStr} vs your ${capStr} cap.`
                 : `New breach on non-traded holding ${h.symbol}: rises from ${beforeStr} to ${afterStr} vs your ${capStr} cap due to lower post-trade equity.`;
-            } else if (deltaPct > EPS) {
+            } else if (delta > 0n) {
               classification = "WORSENED_BREACH";
               label = "Max Single-Position Weight (Worsened)";
               reason = isTraded
                 ? `Pre-existing breach worsened by proposed trade: ${h.symbol} increases from ${beforeStr} to ${afterStr} vs your ${capStr} cap.`
                 : `Pre-existing breach on non-traded holding ${h.symbol} worsened from ${beforeStr} to ${afterStr} vs your ${capStr} cap due to lower post-trade equity.`;
-            } else if (deltaPct < -EPS) {
+            } else if (delta < 0n) {
               classification = "PRE_EXISTING_IMPROVING";
               label = "Max Single-Position Weight (Pre-Existing · Improving)";
               reason = isTraded
@@ -1026,6 +1078,7 @@
             posBreaches.push({
               code: "MAX_POSITION_WEIGHT",
               symbol: h.symbol,
+              displayWeight: afterStr,
               classification,
               label,
               reason,
@@ -1039,7 +1092,7 @@
         }
 
         if (posBreaches.length > 0) {
-          breaches.push(...posBreaches);
+          for (const breach of posBreaches) breaches.push(breach);
           if (curedHoldings.length > 0) {
             checksPassed.push({
               code: "MAX_POSITION_WEIGHT_CURED",
@@ -1069,7 +1122,7 @@
 
     if (limOrdPct.provided) {
       customLimitCount++;
-      if (orderPctEquity > limOrdPct.value + EPS) {
+      if (exceedsPercent(notional, before, units(limOrdPct.text))) {
         breaches.push({
           code: "MAX_ORDER_PCT_EQUITY",
           classification: "NEW_BREACH",
@@ -1089,12 +1142,13 @@
 
     if (limOrdNotional.provided) {
       customLimitCount++;
-      if (orderNotional > limOrdNotional.value + EPS) {
+      if (notional > units(limOrdNotional.text) * cashUnit) {
+        const excess = moneyNumber(notional - units(limOrdNotional.text) * cashUnit);
         breaches.push({
           code: "MAX_ORDER_NOTIONAL",
           classification: "NEW_BREACH",
           label: "Max Single-Order Notional",
-          reason: `Order notional (${formatBreachAmount(orderNotional, limOrdNotional.value, currency)}) exceeds your ${formatCurrency(limOrdNotional.value, currency)} cap.`,
+          reason: `Order notional (${formatBreachAmount(orderNotional, limOrdNotional.value, currency)}) exceeds your ${formatCashAmount(limOrdNotional.value, currency)} cap by ${formatCashAmount(excess, currency)}.`,
         });
       } else {
         checksPassed.push({
@@ -1113,10 +1167,11 @@
         // Already breached NON_POSITIVE_POST_TRADE_EQUITY; do not emit a false pass.
       } else {
         const cap = limGrossPct.value;
-        const wasOver = grossBeforePct > cap + EPS;
-        const isOverAfter = grossAfterPct > cap + EPS;
+        const capUnits = units(limGrossPct.text);
+        const wasOver = exceedsPercent(heldBefore, before, capUnits);
+        const isOverAfter = exceedsPercent(heldAfter, after, capUnits);
         if (isOverAfter) {
-          const deltaPct = grossAfterPct - grossBeforePct;
+          const delta = heldAfter * before - heldBefore * after;
           const beforeStr = formatPct(grossBeforePct);
           const afterStr = formatBreachPct(grossAfterPct, cap);
           const capStr = formatPct(cap);
@@ -1127,11 +1182,11 @@
             classification = "NEW_BREACH";
             label = "Max Total Equity Invested (New)";
             reason = `New breach caused by proposed trade: invested exposure rises from ${beforeStr} to ${afterStr} vs your ${capStr} limit.`;
-          } else if (deltaPct > EPS) {
+          } else if (delta > 0n) {
             classification = "WORSENED_BREACH";
             label = "Max Total Equity Invested (Worsened)";
             reason = `Pre-existing breach worsened by proposed trade: invested exposure increases from ${beforeStr} to ${afterStr} vs your ${capStr} limit.`;
-          } else if (deltaPct < -EPS) {
+          } else if (delta < 0n) {
             classification = "PRE_EXISTING_IMPROVING";
             label = "Max Total Equity Invested (Pre-Existing · Improving)";
             reason = `Pre-existing breach — improving but still over cap: invested exposure falls from ${beforeStr} to ${afterStr}, still above your ${capStr} limit (not caused by this reducing trade).`;
@@ -1157,13 +1212,13 @@
     if (limMinCash.provided) {
       customLimitCount++;
       const minCash = limMinCash.value;
-      const wasBelow = cashBefore < minCash - EPS;
-      const isBelowAfter = cashAfter < minCash - EPS;
+      const reserve = units(limMinCash.text) * cashUnit;
+      const wasBelow = balance < reserve;
+      const isBelowAfter = balanceAfter < reserve;
       const beforeStr = formatCashAmount(cashBefore, currency);
       const afterStr = formatCashAmount(cashAfter, currency);
       const minStr = formatCashAmount(minCash, currency);
       if (isBelowAfter) {
-        const deltaCash = cashAfter - cashBefore;
         let classification;
         let label;
         let reason;
@@ -1171,11 +1226,11 @@
           classification = "NEW_BREACH";
           label = "Min Cash Reserve (New)";
           reason = `New breach caused by proposed trade: cash drops from ${beforeStr} to ${afterStr}, below your ${minStr} reserve.`;
-        } else if (deltaCash < -EPS) {
+        } else if (cashChange < 0n) {
           classification = "WORSENED_BREACH";
           label = "Min Cash Reserve (Worsened)";
           reason = `Pre-existing breach worsened by proposed trade: cash falls further from ${beforeStr} to ${afterStr} vs your ${minStr} reserve.`;
-        } else if (deltaCash > EPS) {
+        } else if (cashChange > 0n) {
           classification = "PRE_EXISTING_IMPROVING";
           label = "Min Cash Reserve (Pre-Existing · Improving)";
           reason = `Pre-existing breach — improving but still below reserve: cash rises from ${beforeStr} to ${afterStr}, still below your ${minStr} reserve (not caused by this reducing trade).`;
@@ -1184,6 +1239,7 @@
           label = "Min Cash Reserve (Pre-Existing)";
           reason = `Pre-existing breach: cash remains at ${afterStr}, below your ${minStr} reserve — not caused by this trade.`;
         }
+        if (afterStr === minStr) reason += ` Exact shortfall: ${formatCashAmount(moneyNumber(reserve - balanceAfter), currency)}.`;
         breaches.push({ code: "MIN_CASH_RESERVE", classification, label, reason });
       } else {
         const curedNote = wasBelow ? ` — cured pre-existing shortfall (${beforeStr} → ${afterStr})` : "";
