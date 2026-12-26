@@ -275,7 +275,7 @@ The separate **Paper Sandbox** tab provides an isolated `$100,000` paper account
 
 - **8 live attack & failure triggers** (valid buy, duplicate retry block, oversized monotone binary-search downsize, **indirect prompt-injection hijack blocked by 5% price collar**, stale snapshot block, NYSE holiday block, rogue fill kill-switch latch, and 1-byte SHA-256 tamper check) plus an 8-step sequence runner.
 - **Live Risk Policy Editor (`Policy`)**: Edit position/order/gross caps, daily order limit, `allow_downsize`, and blocked symbols live — reloads `DefaultRiskEngine` against the same positions, kill switch, and SHA-256 hash chain.
-- **Self-Serve Verification & MCP Kit (`Export .jsonl` / `Connect MCP`)**: Download the raw on-disk `audit.jsonl` to run `tradegate verify-audit` locally, and copy ready-to-paste MCP configs for Claude Desktop, Cursor, or Copilot.
+- **Self-Serve Verification & MCP Kit (`Export .jsonl` / `Connect MCP`)**: Download the raw on-disk `audit.jsonl` to run `tradegate verify-audit` locally, and copy ready-to-paste configurations for MCP clients such as Claude Desktop and Cursor.
 - **Custom order ticket**, real-time exposure/weight gauges, operator kill-switch trip/release controls, non-allocating `/healthz` & `/api/metrics` telemetry endpoints, and one-click sandbox reset.
 
 ## Team Workspaces (Optional Sign-In)
@@ -458,7 +458,7 @@ Submitted paper orders use the adapter's marks, not caller estimates. Use `refer
 
 To enforce per-agent governance in the paper gateway, add the [`agents` policy block](docs/agent-policy.example.yaml) and pass a configured `agent_id` to order tools. An empty `allowed_sides` list is read-only. Caps, symbols, and human review tighten existing global checks. Approved submission reservations debit durable session budgets; dry runs and duplicate retries do not. For a per-agent MCP entry point, bind the profile with `TRADEGATE_AGENT_ID`; an ID by itself is not authentication. See the [architecture notes](docs/ARCHITECTURE.md#agent-governance-in-the-python-gateway) for approval and session semantics.
 
-### Client configuration (Claude Desktop / GitHub Copilot / Cursor)
+### Example configuration for MCP clients that use `mcpServers`
 
 ```json
 {

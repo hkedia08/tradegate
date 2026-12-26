@@ -8,7 +8,7 @@
 
 AI trading agents are built on probabilistic models, while financial order execution has to be deterministic. Prompt-level instructions ("never spend more than 20%", "don't buy twice") fail under hallucination, context drift, network retry loops, or indirect prompt injection from external market text.
 
-**TradeGate** sits *outside* the model as a deterministic pre-trade execution firewall. Every order intent—whether it comes from an MCP tool call (Claude, Cursor, Copilot), a Python loop, or the interactive Web UI—must pass through one fail-closed risk engine before reaching a broker adapter.
+**TradeGate** sits *outside* the model as a deterministic pre-trade execution firewall. Every order intent—whether it comes from a tool call by an MCP client, a Python loop, or the interactive Web UI—must pass through one fail-closed risk engine before reaching a broker adapter.
 
 ### Hard Boundaries & Non-Goals
 - **Paper & Sandbox Only:** Both included broker adapters (`LocalPaperBroker` and `AlpacaPaperBroker`) refuse `TradingMode.LIVE` and non-paper URLs unconditionally. TradeGate does not route live capital.
@@ -22,7 +22,7 @@ AI trading agents are built on probabilistic models, while financial order execu
 ```mermaid
 flowchart LR
     subgraph Clients["1. Entry Surfaces"]
-        MCP["AI Agent / MCP Client<br/>(Claude, Cursor, Copilot)<br/>mcp_server.py"]
+        MCP["AI Agent / MCP Client<br/>(e.g., Claude Desktop or Cursor)<br/>mcp_server.py"]
         WEB["Web Browser<br/>ui/static/{index.html,styles.css,app.js}"]
         CLI["CLI & Local Demo<br/>cli.py / demo.py"]
     end
