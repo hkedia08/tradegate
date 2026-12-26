@@ -1211,13 +1211,13 @@
 
     if ($("mcpLocalVerifyCode")) {
       $("mcpLocalVerifyCode").textContent = [
-        "# Option A: Published PyPI (tradegate-firewall 0.2.0 — paper-only, zero credentials)",
+        "# Option A: Published PyPI (paper-only, zero credentials)",
         "pip install tradegate-firewall",
         `tradegate init --preset ${presetId}`,
         "tradegate doctor --config policy.yaml",
         "tradegate demo",
         "",
-        "# Option B: From this source checkout / upcoming release (adds `doctor --verify`)",
+        "# Option B: From this source checkout (includes the latest paper checks)",
         "pip install .",
         `tradegate init --preset ${presetId}`,
         "tradegate doctor --config policy.yaml --verify",
@@ -1230,7 +1230,7 @@
     }
     if ($("mcpCliCode")) {
       $("mcpCliCode").textContent = [
-        "# 1. Install TradeGate (published PyPI 0.2.0; use `pip install .` from source for `doctor --verify`)",
+        "# 1. Install TradeGate (use `pip install .` from source for the latest paper checks)",
         "pip install tradegate-firewall",
         "",
         `# 2. Generate curated paper policy.yaml (${presetId})`,

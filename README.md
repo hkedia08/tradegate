@@ -62,7 +62,7 @@ Opening `tradegate ui` (or the hosted web app) now lands directly on **Read-Only
 
 > **Hosted simulation vs. local verification:** The live Chaos Agent Arena web page is an **isolated browser simulation** — it demonstrates TradeGate's deterministic rules, but it does **not** protect your local agent or connect to any live broker. To verify TradeGate on your own machine (100% paper-only, zero credentials, no real orders):
 
-**From published PyPI (`tradegate-firewall 0.2.0`):**
+**From published PyPI:**
 ```bash
 pip install tradegate-firewall
 tradegate init --preset strict-sandbox
@@ -70,14 +70,14 @@ tradegate doctor --config policy.yaml
 tradegate demo
 ```
 
-**From this source checkout / upcoming release (adds `tradegate doctor --verify`):**
+**From this source checkout (includes the latest paper checks):**
 ```bash
 pip install .
 tradegate init --preset strict-sandbox
 tradegate doctor --config policy.yaml --verify
 ```
 
-**What `tradegate doctor --verify` (pre-release / source checkout) proves locally:**
+**What `tradegate doctor --verify` proves locally:**
 1. **`valid_paper_order`** — A small paper buy approves and fills in an isolated SQLite `LocalPaperBroker`.
 2. **`duplicate_retry_guard`** — Repeating the same `client_order_id` is blocked fail-closed.
 3. **`oversized_order_guard`** — An 80%-of-equity buy is blocked, HITL-escalated, or binary-search downsized per your policy (never filled at full size).
@@ -195,11 +195,11 @@ pip install -e ".[dev]"
 
 ## Quickstart
 
-Create a starter `tradegate.toml` policy and run the 6-point diagnostic check:
+Create a starter `tradegate.toml` policy and verify it against an isolated paper account with a known opening balance:
 
 ```bash
 tradegate init
-tradegate doctor --config tradegate.toml
+tradegate doctor --config tradegate.toml --verify
 ```
 
 Run the reproducible local demo (zero credentials, zero network calls):
@@ -427,9 +427,10 @@ Save an address in Account, then **Send test email** (three attempts per account
 
 ## MCP Server
 
-Start the stdio MCP server backed by the local SQLite paper sandbox:
+Install the MCP extra and start the stdio server backed by the local SQLite paper sandbox:
 
 ```bash
+pip install ".[mcp]"
 tradegate mcp --state-dir ./var/tradegate --broker local --initial-cash 100000
 ```
 

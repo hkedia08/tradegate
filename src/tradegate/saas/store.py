@@ -1765,7 +1765,7 @@ class SaasStore:
             "workspaces": workspaces_out,
             "feedback": [dict(f._mapping) for f in fb],
             "activity_days": sorted(days),
-            "notes": "Holdings, preflight inputs, sandbox state and broker credentials are never stored server-side.",
+            "notes": "Holdings, preflight inputs, sandbox state and broker credentials are not workspace records.",
         }
 
     def _sole_owner_workspaces(

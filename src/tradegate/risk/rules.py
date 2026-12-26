@@ -18,7 +18,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from tradegate.core.models import AccountSnapshot, Order, OrderType, Side, TradingMode
-from tradegate.core.quantity import Quantity, is_valid_quantity
+from tradegate.core.quantity import MAX_QTY_DECIMALS, Quantity, is_valid_quantity, supported_step
 
 from .config import Limits, MarketConfig, RiskConfig
 from .market_hours import MarketClock, estimate_fees
@@ -119,7 +119,9 @@ def rule_order_sanity(ctx: CheckContext) -> list[str]:
     if o.quantity <= 0:
         out.append(f"order: quantity must be positive, got {o.quantity}")
     elif o.instrument.fractionable:
-        if not is_valid_quantity(o.quantity, o.instrument):
+        if not supported_step(o.instrument.qty_step):
+            out.append(f"order: qty step {o.instrument.qty_step} exceeds {MAX_QTY_DECIMALS} decimal places")
+        elif not is_valid_quantity(o.quantity, o.instrument):
             out.append(f"order: quantity {o.quantity} is not a multiple of qty step {o.instrument.qty_step}")
     elif o.instrument.lot_size <= 0 or not isinstance(o.quantity, int) or o.quantity % o.instrument.lot_size:
         out.append(f"order: quantity {o.quantity} is not a multiple of lot size {o.instrument.lot_size}")

@@ -353,13 +353,13 @@ def build_mcp_config_payload() -> dict[str, Any]:
         {"id": "langgraph", "name": "LangGraph", "file": "graph.py", "kind": "python_langgraph"},
     ]
     local_paper_quickstart = (
-        "# Option A: Published PyPI (tradegate-firewall 0.2.0 — paper-only, zero credentials)\n"
+        "# Option A: Published PyPI (paper-only, zero credentials)\n"
         "pip install tradegate-firewall\n"
         "tradegate init --preset strict-sandbox\n"
         "tradegate doctor --config policy.yaml\n"
         "tradegate demo\n"
         "\n"
-        "# Option B: From this source checkout / upcoming release (adds `doctor --verify`)\n"
+        "# Option B: From this source checkout (includes the latest paper checks)\n"
         "pip install .\n"
         "tradegate init --preset strict-sandbox\n"
         "tradegate doctor --config policy.yaml --verify"
@@ -377,6 +377,7 @@ def build_mcp_config_payload() -> dict[str, Any]:
         "presets": list_presets(),
         "cli_commands": {
             "install": "pip install tradegate-firewall",
+            "install_mcp": 'pip install "tradegate-firewall[mcp]"',
             "init_preset": "tradegate init --preset strict-sandbox",
             "doctor_published": "tradegate doctor --config policy.yaml",
             "verify_local": "tradegate doctor --config policy.yaml --verify",

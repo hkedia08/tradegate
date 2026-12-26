@@ -447,6 +447,8 @@ def test_ui_live_policy_audit_download_and_mcp_config(ui_server: tuple[str, Path
     assert "frame-ancestors 'none'" in csp
     assert "tradegate-mcp" in mcp["local_mcp_json"]
     assert "alpaca-paper" in mcp["alpaca_mcp_json"]
+    assert "get_agent_status" in mcp["tools"] and len(set(mcp["tools"])) == 7
+    assert "tradegate-firewall[mcp]" in mcp["cli_commands"]["install_mcp"]
     assert "Option A: Published PyPI" in mcp["local_paper_quickstart"]
     assert "Option B: From this source checkout" in mcp["local_paper_quickstart"]
     assert "tradegate doctor --config policy.yaml --verify" in mcp["local_paper_quickstart"]

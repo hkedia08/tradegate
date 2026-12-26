@@ -80,6 +80,19 @@ def test_local_paper_currency_is_durable(tmp_path: Path) -> None:
         assert (snapshot.currency, snapshot.cash) == (account.currency, account.cash) == ("INR", Decimal("1000"))
 
 
+def test_local_paper_sell_fee_shortfall_rolls_back() -> None:
+    with LocalPaperBroker(
+        initial_cash=Decimal("1.50"), slippage_bps=Decimal(0), prices={"AAPL": Decimal("0.50")}, clock=lambda: NOW
+    ) as broker:
+        broker.submit(_order("buy", qty=1))
+        assert broker.get_account().cash == 0
+        with pytest.raises(OrderRejectedError, match="sell fees"):
+            broker.submit(_order("sell", side=Side.SELL, qty=1))
+        assert broker.get_account().cash == 0
+        assert broker.get_account().positions[0].quantity == 1
+        assert len(broker.get_fills(NOW)) == 1
+
+
 @pytest.mark.parametrize(
     "bad_url",
     [

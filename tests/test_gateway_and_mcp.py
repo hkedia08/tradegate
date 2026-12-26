@@ -93,9 +93,13 @@ def test_mcp_explicit_zero_cash_and_exact_json_marks(tmp_path: Path, monkeypatch
     monkeypatch.setenv("TRADEGATE_PRICES", '{"AAPL":200.00000000000000001}')
     with build_gateway_from_env(state_dir=tmp_path, broker_kind="local", initial_cash=Decimal(0)) as gw:
         assert gw.broker.get_account().cash == Decimal(0)
+        assert Decimal(_call_mcp_tool(create_mcp_server(gw), "get_portfolio_risk", {})["cash"]) == 0
         order = {"client_order_id": "no-cash", "symbol": "AAPL", "side": "BUY", "quantity": "1"}
         assert gw.broker.get_prices([gw.build_order(**order).instrument])["AAPL"] == Decimal("200.00000000000000001")
         assert not _call_mcp_tool(create_mcp_server(gw), "check_order", order)["approved"]
+    monkeypatch.delenv("TRADEGATE_INITIAL_CASH")
+    with build_gateway_from_env(state_dir=tmp_path / "defaults", broker_kind="local") as gw:
+        assert gw.broker.get_account().cash == Decimal("100000")
 
 
 def test_mcp_server_registers_and_executes_all_tools(tmp_path: Path) -> None:
@@ -258,8 +262,12 @@ def test_ambiguous_auction_sell_never_funds_buy_after_restart(tmp_path: Path) ->
     )
     broker.get_prices.return_value = {"AAA": Decimal("100"), "BBB": Decimal("50")}
     broker.submit.side_effect = TimeoutError("uncertain paper outcome")
+
+    def clock() -> datetime:
+        return now
+
     for attempt in range(2):
-        with TradeGateway(DefaultRiskEngine(cfg, clock=lambda: now), broker, clock=lambda: now) as gw:
+        with TradeGateway(DefaultRiskEngine(cfg, clock=clock), broker, clock=clock) as gw:
             if not attempt:
                 gw.engine.set_start_of_day_equity("auction", Decimal("1000"), now.date())
                 result = gw.submit_guarded_order(

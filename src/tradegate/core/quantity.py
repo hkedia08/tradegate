@@ -84,10 +84,14 @@ def is_valid_quantity(value: Quantity, instrument: Instrument) -> bool:
     if value <= 0:
         return False
     step = step_of(instrument)
-    if instrument.fractionable and step != step.quantize(Decimal(1).scaleb(-MAX_QTY_DECIMALS)):
+    if instrument.fractionable and not supported_step(step):
         return False
-    quotient = Decimal(value) / step
-    return quotient == quotient.to_integral_value()
+    with localcontext(prec=48):
+        return Decimal(value) % step == 0
+
+
+def supported_step(step: Decimal) -> bool:
+    return step == step.quantize(Decimal(1).scaleb(-MAX_QTY_DECIMALS))
 
 
 def format_quantity(value: object, *, group: bool = False) -> str:

@@ -808,9 +808,9 @@ class DefaultRiskEngine:
             return self._reject_early(event, order, account, f"kill switch active: {why}")
 
         now = self._now_for(order)
-        if not (order.mode is TradingMode.BACKTEST and self.config.use_order_time_in_backtest):
-            if issue := snapshot_time_violation(account, now, self.config.limits):
-                return self._reject_early(event, order, account, issue)
+        use_backtest_time = order.mode is TradingMode.BACKTEST and self.config.use_order_time_in_backtest
+        if not use_backtest_time and (issue := snapshot_time_violation(account, now, self.config.limits)):
+            return self._reject_early(event, order, account, issue)
         status, valuation, observed = self._observe(account, prices, now, mutate=not dry_run)
         if not dry_run and self.kill_switch_active():
             self._save()
