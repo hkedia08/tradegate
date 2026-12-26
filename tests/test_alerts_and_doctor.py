@@ -127,11 +127,13 @@ def test_cli_init_and_doctor(tmp_path: Path, capsys: pytest.CaptureFixture[str])
     assert write_starter_config(cfg_path, force=True) == cfg_path
 
     # Doctor validates generated config cleanly
-    rc_doc = cli_main(["doctor", "--config", str(cfg_path), "--json"])
+    rc_doc = cli_main(["doctor", "--config", str(cfg_path), "--verify", "--json"])
     assert rc_doc == 0
     out = capsys.readouterr().out
     payload = json.loads(out[out.index("{") :])
     assert payload["ok"] is True
+    assert payload["sample_verification"]["steps"][0]["name"] == "valid_paper_order"
+    assert payload["sample_verification"]["steps"][0]["status"] == "PASS"
     by_name = {c["name"]: c for c in payload["checks"]}
     assert by_name["python"]["status"] == "OK"
     assert by_name["config"]["status"] == "OK"

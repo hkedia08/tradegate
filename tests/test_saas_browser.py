@@ -159,7 +159,8 @@ def test_pricing_and_account_use_authenticated_billing_actions(live: dict[str, A
     ctx.close()
 
 
-def test_two_person_paper_review_flow_in_browser(live: dict[str, Any]) -> None:
+@pytest.fixture()
+def review_pair(live: dict[str, Any]) -> Iterator[tuple[Any, Any]]:
     base, provider, browser = live["base"], live["provider"], live["browser"]
     errors: list[str] = []
 
@@ -182,7 +183,7 @@ def test_two_person_paper_review_flow_in_browser(live: dict[str, Any]) -> None:
     alice.get_by_role("button", name="Create workspace").click()
     expect(alice.locator("#ws-tab-agents")).to_have_attribute("aria-selected", "true")
     alice.locator("#wsProfName").fill("allocator")
-    alice.locator("#wsProfBudget").fill("5000")
+    alice.locator("#wsProfBudget").fill("100")
     alice.locator("#wsProfBlocked").fill("GME")
     alice.get_by_role("button", name="Create agent profile").click()
     expect(alice.get_by_text("Nobody yet")).to_be_visible()
@@ -194,7 +195,9 @@ def test_two_person_paper_review_flow_in_browser(live: dict[str, Any]) -> None:
     assert invite_link.startswith(f"{base}/?invite=")
 
     # Bob uses a separate device/browser profile and joins through the one-time link.
-    bob_ctx = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+    bob_ctx = browser.new_context(
+        viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True, locale="en-US"
+    )
     bob = bob_ctx.new_page()
     bob.on("pageerror", lambda exc: errors.append(str(exc)))
     bob.goto(invite_link)
@@ -212,10 +215,35 @@ def test_two_person_paper_review_flow_in_browser(live: dict[str, Any]) -> None:
     alice.get_by_role("button", name="Bind identity").click()
     expect(alice.get_by_role("button", name="Unbind Bob Analyst")).to_be_visible()
 
+    yield alice, bob
+    alice_ctx.close()
+    bob_ctx.close()
+    assert errors == []
+
+
+def test_two_person_paper_review_flow_in_browser(review_pair: tuple[Any, Any]) -> None:
+    alice, bob = review_pair
     bob.reload()
     bob.locator("#wsPropQty").fill("3")
     bob.locator("#wsPropPrice").fill("0.0001")
     expect(bob.locator(".ws-notional")).to_contain_text("0.0003")
+
+    # One ten-thousandth over the $100 budget must not look like an exact fit.
+    bob.locator("#wsPropSymbol").fill("MSFT")
+    bob.locator("#wsPropQty").fill("1")
+    bob.locator("#wsPropPrice").fill("100.0001")
+    expect(bob.locator(".ws-notional")).to_contain_text("$100.0001")
+    bob.locator("#wsPaperAck").check()
+    bob.get_by_role("button", name="Submit for review").click()
+    blocked = bob.locator(".ws-proposal", has_text="1 MSFT")
+    expect(blocked.locator(".ws-chip-blocked")).to_be_visible()
+    expect(blocked.locator(".ws-prop-title")).to_contain_text("= $100.0001")
+
+    alice.get_by_role("button", name="Edit", exact=True).click()
+    alice.locator("#wsProfBudget").fill("5000")
+    alice.get_by_role("button", name="Save changes").click()
+    expect(alice.get_by_role("button", name="Create agent profile")).to_be_visible()
+    bob.reload()
     bob.locator("#wsPropSymbol").fill("aapl")
     bob.locator("#wsPropQty").fill("10")
     bob.locator("#wsPropPrice").fill("200")
@@ -248,9 +276,78 @@ def test_two_person_paper_review_flow_in_browser(live: dict[str, Any]) -> None:
     bob.locator("#modePreflightBtn").click()
     expect(bob.locator("#preflightView")).to_be_visible()
 
-    assert errors == []
-    alice_ctx.close()
-    bob_ctx.close()
+
+@pytest.mark.parametrize("editor", ["proposal", "decision"])
+def test_notification_poll_preserves_workspace_edits(review_pair: tuple[Any, Any], editor: str) -> None:
+    alice, bob = review_pair
+    page = bob if editor == "proposal" else alice
+    # Capture the real async poll callback so the test can await the entire refresh, not just the badge.
+    page.add_init_script("""
+        const interval = window.setInterval.bind(window);
+        window.setInterval = (fn, ms, ...args) => {
+            if (ms !== 30000) return interval(fn, ms, ...args);
+            window.pollWorkspace = fn;
+            return 0;
+        };
+    """)
+    bob.reload()
+    alice.reload()
+    expect(alice.locator("#wsReviewTitle")).to_contain_text("(0)")
+
+    def submit(symbol: str) -> None:
+        bob.locator("#wsPropSymbol").fill(symbol)
+        bob.locator("#wsPropQty").fill("1")
+        bob.locator("#wsPropPrice").fill("10")
+        bob.locator("#wsPaperAck").check()
+        bob.get_by_role("button", name="Submit for review").click()
+        expect(bob.locator(".ws-proposal", has_text=symbol).locator(".ws-chip-pending")).to_be_visible()
+
+    submit("AAPL")
+    if editor == "proposal":
+        alice.reload()
+        bob.locator("#wsPropSymbol").fill("TSLA")
+        bob.locator("#wsPropSide").select_option("SELL")
+        bob.locator("#wsPropQty").fill("3")
+        bob.locator("#wsPropPrice").fill("1.2345")
+        bob.locator("#wsPaperAck").check()
+        rationale = bob.locator("#wsPropWhy")
+        rationale.fill("Draft rationale")
+        alice.get_by_role("button", name="Approve (paper)").first.click()
+        expect(alice.locator(".ws-chip-approved")).to_be_visible()
+        bob.evaluate("window.pollWorkspace()")
+        expect(bob.locator("#wsNotifCount")).to_have_text("1")
+        expect(rationale).to_have_value("Draft rationale")
+        expect(rationale).to_be_focused()
+        expect(bob.locator("#wsPropSymbol")).to_have_value("TSLA")
+        expect(bob.locator("#wsPropSide")).to_have_value("SELL")
+        expect(bob.locator("#wsPropQty")).to_have_value("3")
+        expect(bob.locator("#wsPropPrice")).to_have_value("1.2345")
+        expect(bob.locator("#wsPaperAck")).to_be_checked()
+    else:
+        # Idle workspaces can still refresh; a blurred note outside a form is also an edit.
+        alice.evaluate("window.pollWorkspace()")
+        expect(alice.locator("#wsReviewTitle")).to_contain_text("(1)")
+        note = alice.get_by_label("Decision note for BUY 1 AAPL").first
+        note.fill("Check the allocation")
+        note.blur()
+        submit("MSFT")
+        alice.evaluate("window.pollWorkspace()")
+        expect(alice.locator("#wsNotifCount")).to_have_text("2")
+        expect(note).to_have_value("Check the allocation")
+
+    notice = page.locator("#wsRefreshNotice")
+    expect(notice).to_be_visible()
+    expect(notice).to_contain_text("select this workspace again to refresh")
+    page.locator("#wsNotifBtn").click()
+    page.locator("#wsNotifDialog .ws-notif").first.click()
+    expect(notice).to_have_count(0)
+    if editor == "proposal":
+        expect(bob.locator(".ws-chip-approved")).to_be_visible()
+        expect(bob.locator("#wsPropWhy")).to_have_value("")
+        expect(bob.locator("#wsPaperAck")).not_to_be_checked()
+    else:
+        expect(alice.locator("#wsReviewTitle")).to_contain_text("(2)")
+        expect(note).to_have_value("")
 
 
 def test_invite_link_paste_and_revocation(live: dict[str, Any]) -> None:

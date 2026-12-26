@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, time, timedelta
+from dataclasses import replace
+from datetime import UTC, date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from tradegate.core.models import (
     Side,
     TradingMode,
 )
+from tradegate.core.quantity import is_valid_quantity
 from tradegate.risk.audit import verify_audit_log
 from tradegate.risk.config import FeeConfig, Limits, MarketConfig, PathsConfig, PortfolioControls, RiskConfig
 from tradegate.risk.engine import DefaultRiskEngine
@@ -124,6 +126,90 @@ def test_single_writer_lock_blocks_second_engine(tmp_path: Path) -> None:
             checkpoint = (tmp_path / "risk_state.json").read_bytes()
             second.portfolio_status(_account(), {})
             assert (tmp_path / "risk_state.json").read_bytes() == checkpoint
+    with DefaultRiskEngine(cfg, clock=lambda: SESSION_TIME) as restarted:
+        replay = restarted.check(_order("first"), _account(), {"AAPL": Decimal("200")})
+        assert not replay.approved and "duplicate" in replay.reasons[0]
+
+
+@pytest.mark.parametrize("equity", ["200000", "96000"])
+def test_stale_snapshot_never_moves_risk_baselines(tmp_path: Path, equity: str) -> None:
+    cfg = _make_config(tmp_path)
+    prices = {"AAPL": Decimal("200")}
+    with DefaultRiskEngine(cfg, clock=lambda: SESSION_TIME) as engine:
+        engine.set_start_of_day_equity("acct-1", Decimal("100000"), SESSION_TIME.date())
+        as_of = SESSION_TIME - (timedelta(seconds=301) if equity == "200000" else timedelta(days=1))
+        stale = _account(cash=Decimal(equity), equity=Decimal(equity), as_of=as_of)
+        blocked = engine.check(_order("stale", qty=1), stale, prices)
+        assert not blocked.approved and any("account snapshot" in r for r in blocked.reasons)
+    with DefaultRiskEngine(cfg, clock=lambda: SESSION_TIME) as engine:
+        fresh = engine.check(_order("fresh", qty=1), _account(), prices)
+        assert fresh.approved, fresh.reasons
+        assert not engine.kill_switch_active()
+        assert engine.state.account("acct-1").high_water_mark == Decimal("100000")
+
+
+def test_preview_and_submit_require_current_day_pin(tmp_path: Path) -> None:
+    with DefaultRiskEngine(_make_config(tmp_path), clock=lambda: SESSION_TIME) as engine:
+        previous = SESSION_TIME.date() - timedelta(days=1)
+        engine.set_start_of_day_equity("acct-1", Decimal("100000"), previous)
+        args = (_order(qty=1), _account(), {"AAPL": Decimal("200")})
+        preview = engine.check_dry_run(*args)
+        assert engine.state.account("acct-1").sod_day == previous
+        decision = engine.check(*args)
+        assert not preview.approved and not decision.approved
+        assert preview.reasons == decision.reasons and "inferred" in preview.reasons[0]
+
+
+def test_downsize_never_changes_instrument_increment(tmp_path: Path) -> None:
+    inst = replace(AAPL, fractionable=True, qty_step=Decimal("0.1000000001"))
+    with DefaultRiskEngine(_make_config(tmp_path, allow_downsize=True), clock=lambda: SESSION_TIME) as engine:
+        engine.set_start_of_day_equity("acct-1", Decimal("100000"), SESSION_TIME.date())
+        order = _order(inst=inst, qty=Decimal("1.000000001"))
+        decision = engine.check(order, _account(), {"AAPL": Decimal("100000")})
+        if decision.approved:
+            assert decision.adjusted_quantity is not None
+            assert is_valid_quantity(decision.adjusted_quantity, inst)
+        else:
+            assert not engine.state.account("acct-1").orders
+            assert any("step" in reason or "precision" in reason for reason in decision.reasons)
+
+
+def test_opening_auction_order_survives_weekend_retention(tmp_path: Path) -> None:
+    base = _make_config(tmp_path)
+    cfg = base.model_copy(
+        update={
+            "paths": base.paths.model_copy(update={"order_record_retention_days": 1}),
+            "limits": base.limits.model_copy(update={"max_orders_per_day": 1}),
+        }
+    )
+    now = datetime(2026, 6, 12, 20, 30, tzinfo=UTC)
+    marks = {"AAPL": Decimal("200")}
+    with DefaultRiskEngine(cfg, clock=lambda: now) as engine:
+        engine.set_start_of_day_equity("acct-1", Decimal("100000"), now.date())
+        moo = _order("opening", order_type=OrderType.MOO, qty=1, created_at=now)
+        assert engine.check(moo, _account(as_of=now), marks).approved
+        now = datetime(2026, 6, 15, 13, 30, tzinfo=UTC)
+        engine.on_fill(Fill("opening", "auction", AAPL, Side.BUY, 1, Decimal("200"), Decimal("1"), now))
+        engine.set_start_of_day_equity("acct-1", Decimal("100000"), now.date())
+        now += timedelta(minutes=1)
+        res = engine.check(_order("second", qty=1, created_at=now), _account(as_of=now), marks)
+        assert not res.approved and any("order count" in reason for reason in res.reasons)
+
+
+def test_duplicate_fill_uses_same_instant_across_offsets_and_restart(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    partial = Fill("partial", "paper", AAPL, Side.BUY, 1, Decimal("200"), Decimal("1"), SESSION_TIME)
+    with DefaultRiskEngine(cfg, clock=lambda: SESSION_TIME) as engine:
+        engine.set_start_of_day_equity("acct-1", Decimal("100000"), SESSION_TIME.date())
+        assert engine.check(_order("partial", qty=2), _account(), {"AAPL": Decimal("200")}).approved
+        engine.on_fill(partial)
+    with DefaultRiskEngine(cfg, clock=lambda: SESSION_TIME) as engine:
+        same_instant = SESSION_TIME.astimezone(timezone(timedelta(hours=-4)))
+        engine.on_fill(replace(partial, filled_at=same_instant))
+        acct = engine.state.account("acct-1")
+        assert acct.orders["partial"].filled_quantity == acct.orders["partial"].remaining == 1
+        assert acct.book_quantity("strat-a", "US:AAPL") == 1
+        assert not engine.kill_switch_active()
 
 
 def test_final_checkpoint_failure_never_authorizes_submission(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

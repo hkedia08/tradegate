@@ -7,6 +7,8 @@ from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from tradegate.cli import main
 from tradegate.risk.audit import RiskAuditLog
 
@@ -38,6 +40,15 @@ def test_cli_verify_audit_valid_and_tampered(tmp_path: Path, capsys) -> None:
     rc_bad = main(["verify-audit", str(audit_path)])
     assert rc_bad == 1
     assert "FAILED:" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("content", [b"", b"null\n", b"\xff\n"])
+def test_verify_returns_structured_failure_for_unreadable_records(tmp_path: Path, capsys, content: bytes) -> None:
+    target = tmp_path / "broken.jsonl"
+    target.write_bytes(content)
+    assert main(["verify", str(target), "--json"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert not result["ok"] and result["problems"]
 
 
 def test_cli_demo_json_and_text(tmp_path: Path, capsys) -> None:

@@ -62,9 +62,16 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - name: Check regressions against the original public wheel on the QA ref
+        if: github.ref_name == 'qa/tradegate-20261226'
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          path: control
+          ref: af942d98133e9dc1811ecf065757e39f0ef3899f
       - name: Build and smoke-test the installed wheel without extras
         run: |
-          python -m pip wheel --no-deps --wheel-dir dist .
+          python -m pip wheel --no-deps --wheel-dir dist "${{ github.ref_name == 'qa/tradegate-20261226' && './control' || '.' }}"
           python -m pip install dist/*.whl
           cd "$RUNNER_TEMP"
           tradegate demo --keep-dir demo --json
@@ -80,21 +87,27 @@ jobs:
       - name: Run installed-package tests with PostgreSQL 16, SQLite, Node and Chromium
         run: |
           status=0
-          pytest -q --junitxml="$RUNNER_TEMP/results.xml" || status=$?
+          pytest tests -q --junitxml="$RUNNER_TEMP/results.xml" || status=$?
           python - <<'PY'
           import os
+          import re
           from pathlib import Path
           import xml.etree.ElementTree as ET
 
           results = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "results.xml")
           cases = results.findall(".//testcase")
+          failures = []
           for case in cases:
               for result in case:
                   if result.tag in ("error", "failure", "skipped"):
-                      title = f"{case.get('classname')}::{case.get('name')}"
-                      reason = result.get("message", "").splitlines()[:5]
-                      text = f"{title} {result.tag}: {' '.join(reason)}"[:700]
-                      print("::error::" + text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))
+                      name = case.get("name", "")
+                      test_id = f"{case.get('classname', '')}.{name.partition('[')[0]}"
+                      if not re.fullmatch(r"[A-Za-z0-9_.]{1,200}", test_id):
+                          test_id = "unknown_test"
+                      backend = " (PostgreSQL)" if "[postgres" in name else ""
+                      failures.append(f"{test_id}{backend}: {result.tag}")
+          for start in range(0, len(failures), 5):
+              print("::error::" + "; ".join(failures[start:start + 5]))
           assert cases and not results.findall(".//skipped"), "Required integration coverage was skipped"
           postgres = sum("[postgres" in case.get("name") for case in cases)
           browser = sum("test_saas_browser" in case.get("classname") for case in cases)

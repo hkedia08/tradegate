@@ -14,7 +14,8 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -22,11 +23,11 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import Connection, delete, select, update
 
 from tradegate.saas import db
 from tradegate.saas.billing import BillingConfig
-from tradegate.saas.errors import ConflictError, Principal, SaasError
+from tradegate.saas.errors import ConflictError, NotFoundError, Principal, SaasError
 from tradegate.saas.store import SaasStore
 
 PG_URL = (os.environ.get("TRADEGATE_TEST_POSTGRES_URL") or os.environ.get("SAAS_TEST_POSTGRES_URL") or "").strip()
@@ -170,6 +171,8 @@ def test_review_queue_and_unread_counts_outlive_the_recent_page(store: SaasStore
     rest = store.mark_notifications_read(owner, {"ids": [item["id"] for item in page["items"]]})
     assert rest["unread"] == 2 and not rest["items"][0]["read"]
     assert store.mark_notifications_read(owner, {})["unread"] == 0
+    store.decide_proposal(team["rev1"], ws_id, pid, {"decision": "approve"})
+    assert _budget_used(store, team) == "2000"
 
 
 def _budget_used(store: SaasStore, t: dict[str, Any]) -> str:
@@ -178,6 +181,112 @@ def _budget_used(store: SaasStore, t: dict[str, Any]) -> str:
 
 
 # ---------------------------------------------------------------------------- races
+
+
+def _wait_for_blocked_writer(conn: Connection, writer: Future[None]) -> None:
+    if conn.dialect.name != "postgresql":
+        return  # SQLite serializes writers at transaction start.
+    # Wait for the competing operation to block on this transaction, not a scheduling delay.
+    deadline = time.monotonic() + 10
+    while not writer.done():
+        if conn.exec_driver_sql(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))"
+        ).scalar_one():
+            return
+        assert time.monotonic() < deadline, "competing writer did not reach a lock"
+        time.sleep(0.01)
+
+
+def test_account_deletion_racing_invite_acceptance(store: SaasStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    owner, joiner = _user(store, "sole-owner"), _user(store, "invitee")
+    ws_id = store.create_workspace(owner, {"name": "Desk"})["workspace"]["id"]
+    code = store.create_invite(owner, ws_id, {"role": "member"})["code"]
+    joining = threading.Barrier(2, timeout=10)
+    record = store.record_activity
+
+    def hold_join(conn: Connection, user_id: str, action: str) -> None:
+        record(conn, user_id, action)
+        joining.wait()  # The new membership is still uncommitted.
+        _wait_for_blocked_writer(conn, deletion)
+
+    def delete_owner() -> None:
+        joining.wait()
+        store.delete_account(owner, {"confirm": "DELETE"})
+
+    monkeypatch.setattr(store, "record_activity", hold_join)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        deletion = pool.submit(delete_owner)
+        store.accept_invite(joiner, {"code": code})
+        with pytest.raises(ConflictError, match="promote another owner"):
+            deletion.result(timeout=10)
+    membership = store.workspace_detail(joiner, ws_id)["me"]
+    assert membership["role"] == "member"
+    assert store.verify_audit(owner, ws_id)["ok"] is True
+    store.set_role(owner, ws_id, membership["membership_id"], {"role": "owner"})
+    assert store.delete_account(owner, {"confirm": "DELETE"})["workspaces_left"] == 1
+    assert store.workspace_detail(joiner, ws_id)["me"]["role"] == "owner"
+
+
+def test_invite_acceptance_racing_account_deletion(store: SaasStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    owner, joiner = _user(store, "sole-owner"), _user(store, "invitee")
+    ws_id = store.create_workspace(owner, {"name": "Desk"})["workspace"]["id"]
+    code = store.create_invite(owner, ws_id, {"role": "member"})["code"]
+    deleting = threading.Barrier(2, timeout=10)
+    remove = store._delete_workspace
+
+    def hold_deletion(conn: Connection, workspace_id: str, actor_id: str | None) -> None:
+        deleting.wait()  # The owner check has passed, but the invite still exists.
+        _wait_for_blocked_writer(conn, acceptance)
+        remove(conn, workspace_id, actor_id)
+
+    def join() -> None:
+        deleting.wait()
+        store.accept_invite(joiner, {"code": code})
+
+    monkeypatch.setattr(store, "_delete_workspace", hold_deletion)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        acceptance = pool.submit(join)
+        assert store.delete_account(owner, {"confirm": "DELETE"})["workspaces_deleted"] == 1
+        with pytest.raises(NotFoundError):
+            acceptance.result(timeout=10)
+    assert store.list_workspaces(joiner) == []
+
+
+def test_export_racing_approval_uses_one_snapshot(store: SaasStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = _team(store)
+    pid = store.submit_proposal(t["member"], t["ws"], _proposal(t["profile"]))["proposal_id"]
+    reviewer = SaasStore(store.engine, product=store.product)
+    proposals_read = threading.Barrier(2, timeout=10)
+    budget_used = store._budget_used
+
+    def approve() -> None:
+        proposals_read.wait()
+        reviewer.decide_proposal(t["rev1"], t["ws"], pid, {"decision": "approve"})
+
+    def read_budget(conn: Connection, profile_id: str, epoch: int) -> Decimal:
+        proposals_read.wait()
+        # PostgreSQL can commit mid-export. SQLite serializes the writer behind the reader.
+        if conn.dialect.name == "postgresql":
+            decision.result(timeout=10)
+        return budget_used(conn, profile_id, epoch)
+
+    monkeypatch.setattr(store, "_budget_used", read_budget)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        decision = pool.submit(approve)
+        exported = store.export(t["owner"])
+        decision.result(timeout=10)
+    workspace = exported["workspaces"][0]
+    assert workspace["proposals"][0]["status"] == "pending"
+    approved = sum(Decimal(p["notional"]) for p in workspace["proposals"] if p["status"] == "approved")
+    assert Decimal(workspace["profiles"][0]["budget_used"]) == approved == 0
+    audit = workspace["audit"]
+    assert audit["verified"]["ok"] is True
+    assert audit["verified"]["events"] == len(audit["events"])
+    assert audit["verified"]["head"] == audit["events"][0]["hash"]
+    assert exported["account"]["unread_notifications"] == 1
+    assert _status(reviewer, t, pid) == "approved"
+    assert _budget_used(reviewer, t) == "2000"
+    assert reviewer.account(t["owner"])["unread_notifications"] == 0
 
 
 def test_competing_decisions_record_exactly_one(store: SaasStore) -> None:

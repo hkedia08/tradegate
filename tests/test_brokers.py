@@ -71,6 +71,15 @@ def test_local_paper_broker_persistence_idempotency_and_live_refusal(tmp_path: P
         assert reopened.get_order_status("buy-1") is OrderStatus.FILLED
 
 
+def test_local_paper_currency_is_durable(tmp_path: Path) -> None:
+    path = tmp_path / "paper.sqlite"
+    with LocalPaperBroker(path, currency="INR", initial_cash=Decimal("1000")) as original:
+        account = original.get_account()
+    with LocalPaperBroker(path) as reopened:
+        snapshot = reopened.get_account()
+        assert (snapshot.currency, snapshot.cash) == (account.currency, account.cash) == ("INR", Decimal("1000"))
+
+
 @pytest.mark.parametrize(
     "bad_url",
     [

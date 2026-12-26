@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import UTC, date, datetime, time
+import runpy
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 import pytest
 from pydantic import ValidationError
 
 from tradegate.alerts import format_hitl_payload
 from tradegate.brokers.local_paper import LocalPaperBroker
-from tradegate.core.models import Market, TradingMode
+from tradegate.core.models import AccountSnapshot, Instrument, Market, Position, Side, TradingMode
 from tradegate.gateway import TradeGateway
 from tradegate.mcp_server import build_gateway_from_env, create_mcp_server
 from tradegate.risk.config import (
@@ -27,6 +29,7 @@ from tradegate.risk.config import (
     load_config,
 )
 from tradegate.risk.engine import DefaultRiskEngine
+from tradegate.ui import build_mcp_config_payload
 
 SESSION_TIME = datetime(2026, 6, 16, 14, 30, tzinfo=UTC)
 
@@ -100,6 +103,7 @@ def test_mcp_server_registers_and_executes_all_tools(tmp_path: Path) -> None:
         server = create_mcp_server(gw)
         tools = asyncio.run(server.list_tools())
         names = {t.name for t in tools}
+        assert set(build_mcp_config_payload()["tools"]) == names
         assert names == {
             "check_order",
             "submit_guarded_order",
@@ -178,6 +182,107 @@ def test_mcp_server_registers_and_executes_all_tools(tmp_path: Path) -> None:
         assert verified["problems"] == []
 
 
+def test_market_buy_caps_include_adverse_tick(tmp_path: Path) -> None:
+    with _make_gateway(tmp_path) as gw:
+        gw.broker.set_price("PENNY", Decimal("0.01"))
+        result = gw.submit_guarded_order(client_order_id="penny", symbol="PENNY", side="BUY", quantity=1_900_000)
+        if result["approved"]:
+            fill = result["fill"]
+            assert fill["quantity"] <= 1_000_000
+            assert Decimal(fill["price"]) * fill["quantity"] <= Decimal("20000")
+        else:
+            assert not result["submitted"] and not gw.broker.get_account().positions
+
+
+def test_paper_submission_sizes_at_broker_not_stale_client_price(tmp_path: Path) -> None:
+    with _make_gateway(tmp_path) as gw:
+        server = create_mcp_server(gw)
+        order = {
+            "client_order_id": "stale-mark",
+            "symbol": "AAPL",
+            "side": "BUY",
+            "quantity": "105",
+            "reference_price": "180",
+        }
+        assert _call_mcp_tool(server, "check_order", order)["approved"]
+        result = _call_mcp_tool(server, "submit_guarded_order", order)
+        if result["submitted"]:
+            assert result["fill"]["quantity"] <= 98
+            assert Decimal(result["fill"]["price"]) * result["fill"]["quantity"] <= Decimal("20000")
+        else:
+            assert not result["approved"]
+
+
+def test_small_sale_never_borrows_cash_to_pay_minimum_fee(tmp_path: Path) -> None:
+    with _make_gateway(tmp_path) as gw:
+        holding = Position(Instrument("AAPL"), 200_000, Decimal("0.50"))
+        account = AccountSnapshot(
+            "mcp-paper", TradingMode.PAPER, "USD", Decimal(0), (holding,), Decimal("100000"), SESSION_TIME
+        )
+        gw.broker.set_price("AAPL", Decimal("0.50"))
+        with (
+            patch.object(gw.broker, "get_account", return_value=account),
+            patch.object(gw.broker, "submit", side_effect=AssertionError("must not submit")) as send,
+        ):
+            result = gw.submit_guarded_order(
+                client_order_id="minfee", symbol="AAPL", side="SELL", quantity=1, order_type="LIMIT", limit_price="0.50"
+            )
+        send.assert_not_called()
+        assert not result["approved"] and any("cash" in r.lower() for r in result["reasons"])
+
+
+def test_gateway_never_submits_after_failed_final_checkpoint(tmp_path: Path) -> None:
+    with _make_gateway(tmp_path) as gw:
+        persist = gw.engine.store.save
+
+        def write(state):
+            if state.pending is None:
+                raise OSError("disk unavailable")
+            persist(state)
+
+        with patch.object(gw.engine.store, "save", side_effect=write), patch.object(gw.broker, "submit") as send:
+            result = gw.submit_guarded_order(client_order_id="disk", symbol="AAPL", side="BUY", quantity=1)
+        send.assert_not_called()
+        assert not result["approved"] and not result["submitted"]
+
+
+def test_ambiguous_auction_sell_never_funds_buy_after_restart(tmp_path: Path) -> None:
+    now = SESSION_TIME.replace(hour=13, minute=0)
+    with _make_gateway(tmp_path) as gw:
+        base = gw.engine.config
+    cfg = base.model_copy(update={"limits": base.limits.model_copy(update={"credit_pending_sells": True})})
+    broker = Mock(mode=TradingMode.PAPER)
+    holding = Position(Instrument("AAA"), 10, Decimal("100"))
+    broker.get_account.side_effect = lambda: AccountSnapshot(
+        "auction", TradingMode.PAPER, "USD", Decimal(0), (holding,), Decimal("1000"), now
+    )
+    broker.get_prices.return_value = {"AAA": Decimal("100"), "BBB": Decimal("50")}
+    broker.submit.side_effect = TimeoutError("uncertain paper outcome")
+    for attempt in range(2):
+        with TradeGateway(DefaultRiskEngine(cfg, clock=lambda: now), broker, clock=lambda: now) as gw:
+            if not attempt:
+                gw.engine.set_start_of_day_equity("auction", Decimal("1000"), now.date())
+                result = gw.submit_guarded_order(
+                    client_order_id="sell", symbol="AAA", side="SELL", quantity=1, order_type="MOO"
+                )
+                assert result["status"] == "UNKNOWN"
+            rejected = gw.check_order(client_order_id="buy", symbol="BBB", side="BUY", quantity=1, order_type="MOO")
+            assert not rejected["approved"] and any("cash:" in r for r in rejected["reasons"])
+        now += timedelta(minutes=1)
+    assert broker.submit.call_count == 1
+
+
+def test_langgraph_node_preserves_the_agent_budget(tmp_path: Path) -> None:
+    example = Path(__file__).resolve().parents[1] / "examples" / "langgraph_agent.py"
+    node = runpy.run_path(str(example))["make_guarded_trade_node"]
+    role = AgentRoleConfig(allowed_sides=(Side.BUY,), max_session_notional=Decimal("250"))
+    with _make_gateway(tmp_path, {"allocation": role}) as gw:
+        proposed = {"client_order_id": "node", "symbol": "AAPL", "side": "BUY", "quantity": "1"}
+        result = node(gw)({"agent_id": "allocation", "proposed_order": proposed})
+        assert result["execution_result"]["submitted"]
+        assert Decimal(gw.get_agent_status("allocation")["used"]) == 204
+
+
 def test_agent_policy_rejects_bad_config() -> None:
     for fields in (
         {"max_session_notional": "-1"},
@@ -221,8 +326,6 @@ def test_policy_file_preserves_agent_decimal_budget(tmp_path: Path, suffix: str,
 
 
 def test_agent_hitl_webhook_uses_buffered_account_notional(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from tradegate.core.models import Side
-
     messages = []
 
     class FakeNotifier:
@@ -253,8 +356,6 @@ def test_agent_hitl_webhook_uses_buffered_account_notional(tmp_path: Path, monke
 
 
 def test_agent_governance_persists_approval_budget_and_binds_hitl(tmp_path: Path) -> None:
-    from tradegate.core.models import Side
-
     allocation = AgentRoleConfig(
         allowed_sides=(Side.BUY,),
         allowed_symbols=(" us:aapl ", "MSFT"),
@@ -327,8 +428,6 @@ def test_agent_governance_persists_approval_budget_and_binds_hitl(tmp_path: Path
 
 
 def test_agent_notional_uses_exact_approved_quantity_and_price(tmp_path: Path) -> None:
-    from tradegate.core.models import Side
-
     profile = AgentRoleConfig(
         allowed_sides=(Side.BUY,), max_session_notional=Decimal("1000"), max_order_notional=Decimal("408")
     )
@@ -367,7 +466,6 @@ def test_mcp_bound_agent_reads_status_and_rejects_profile_switch(
 @pytest.mark.parametrize("agent_id", [None, "allocation"])
 def test_gateway_handles_broker_rejection_and_ambiguous_failure(tmp_path: Path, agent_id: str | None) -> None:
     from tradegate.brokers.errors import OrderRejectedError
-    from tradegate.core.models import Side
 
     agents = (
         {agent_id: AgentRoleConfig(allowed_sides=(Side.BUY,), max_session_notional=Decimal("10000"))}

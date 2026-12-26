@@ -10,8 +10,11 @@ import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from contextlib import contextmanager
 from html import escape
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import resources
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -541,6 +544,62 @@ def test_ui_live_policy_audit_download_and_mcp_config(ui_server: tuple[str, Path
     assert reset["state"]["policy"]["blocked_symbols"] == []
 
 
+def test_team_launch_isolates_sandbox_without_an_explicit_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for key, value in {
+        "SAAS_ENABLED": "1",
+        "SAAS_OIDC_ISSUER": "https://idp.example",
+        "SAAS_OIDC_CLIENT_ID": "tradegate-test",
+        "SAAS_OIDC_CLIENT_SECRET": "fixture",
+        "SAAS_PUBLIC_ORIGIN": "http://localhost",
+        "SAAS_DATABASE_URL": f"sqlite:///{(tmp_path / 'tenant.db').as_posix()}",
+    }.items():
+        monkeypatch.setenv(key, value)
+    server = create_ui_server(host="127.0.0.1", port=0)
+    with _serve_ui(server) as base:
+        assert server.saas.enabled
+        _, purchase, _ = _http_request_full(base, "POST", "/api/scenario/valid_buy", {})
+        assert purchase["fill"]["quantity"] == 50
+        _, state, _ = _http_request_full(base, "GET", "/api/state")
+        assert state["account"]["positions"] == [] and state["account"]["cash"] == "100000.00"
+
+
+def test_sandbox_cookie_expires_after_idle_time_not_creation(monkeypatch: pytest.MonkeyPatch) -> None:
+    from time import perf_counter
+
+    from tradegate.ui import sandbox
+
+    now = 0
+    monkeypatch.setattr(sandbox, "time", SimpleNamespace(monotonic=lambda: now, perf_counter=perf_counter))
+    with _serve_ui(create_ui_server(port=0, multi_session=True, session_ttl_seconds=60)) as base:
+        cookie = None
+        expires = 0
+
+        def browse(method, path):
+            nonlocal cookie, expires
+            status, result, headers = _http_request_full(
+                base,
+                method,
+                path,
+                {} if method == "POST" else None,
+                cookie=cookie if now < expires else None,
+            )
+            assert status == 200
+            if "set-cookie" in headers:
+                morsel = SimpleCookie(headers["set-cookie"])["tg_sid"]
+                cookie, expires = "tg_sid=" + morsel.value, now + int(morsel["max-age"])
+            return result
+
+        browse("GET", "/api/state")
+        now = 45
+        assert browse("POST", "/api/scenario/valid_buy")["fill"]["quantity"] == 50
+        now = 61
+        assert browse("GET", "/api/state")["account"]["positions"][0]["quantity"] == 50
+        assert browse("GET", "/api/metrics")["sessions_created"] == 1
+        now = 122
+        assert browse("GET", "/api/state")["account"]["positions"] == []
+        assert browse("GET", "/api/metrics")["sessions_created"] == 2
+
+
 def test_ui_multi_session_isolation_eviction_and_healthz() -> None:
     server = create_ui_server(host="127.0.0.1", port=0, multi_session=True, max_sessions=2, session_ttl_seconds=600)
     port = server.server_address[1]
@@ -1021,6 +1080,28 @@ def test_late_csv_read_cannot_restore_cleared_data_or_replace_paste(governance_p
     page.evaluate("window.finishRead()")
     assert not page.input_value("#pfCsvText")
     assert page.inner_text("#pfCsvMeta") == "No CSV loaded"
+    assert page.locator("#pfSymbolList option").count() == 0
+
+
+def test_sandbox_resting_limit_shows_open_not_filled(ui_server: tuple[str, Path]) -> None:
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as pw:
+        if not Path(pw.chromium.executable_path).exists():
+            pytest.skip("Playwright Chromium not installed")
+        browser = pw.chromium.launch()
+        page = browser.new_page()
+        page.goto(ui_server[0])
+        page.click("#modeSandboxBtn")
+        page.click("#tabOrderBtn")
+        page.select_option("#ordSymbol", "AAPL")
+        page.select_option("#ordType", "LIMIT")
+        page.fill("#ordLimit", "199")
+        page.fill("#ordQty", "1")
+        page.click("#submitOrderBtn")
+        playwright.expect(page.locator("#decisionBody")).to_contain_text("Submitted · Not Filled")
+        text = page.inner_text("#decisionBody")
+        assert "1 → 0" in text and "No fill" in text and "dry-run" not in text and "Blocked" not in text
+        browser.close()
 
 
 def test_agent_budgets_and_history(governance_page: Any, expected_preflight_requests: list[str]) -> None:
@@ -1573,7 +1654,7 @@ def test_preflight_single_position_cap_evaluates_all_remaining_holdings() -> Non
     if node_bin is None:
         pytest.skip("node not available in PATH")
 
-    preflight_path = Path(__file__).resolve().parents[1] / "src" / "tradegate" / "ui" / "static" / "preflight.js"
+    preflight_path = resources.files("tradegate.ui").joinpath("static", "preflight.js")
     script = f"""
 const assert = require("assert");
 const pf = require({json.dumps(str(preflight_path))});
