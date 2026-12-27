@@ -27,7 +27,7 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io"
+Homepage = "https://hkedia08-tradegate.hf.space"
 Repository = "https://github.com/hkedia08/tradegate"
 Documentation = "https://github.com/hkedia08/tradegate/blob/main/docs/ARCHITECTURE.md"
 Issues = "https://github.com/hkedia08/tradegate/issues"

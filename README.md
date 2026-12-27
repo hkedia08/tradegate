@@ -7,11 +7,11 @@
 
 **TradeGate helps you check proposed trades, review them with a team, and test deterministic risk controls. Its built-in execution adapters are paper-only.**
 
-- **[Open Order Preflight](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/)** — No login. Check a proposed cash-equity trade against your holdings CSV and cash balance in the browser. This is informational, not a broker control.
-- **[Open Team Workspaces](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/#workspace)** — Sign in to review paper proposals against workspace policy and agent budgets. A different authorized person must approve; approval records a decision, not an order.
+- **[Open Order Preflight](https://hkedia08-tradegate.hf.space/)** — No login. Check a proposed cash-equity trade against your holdings CSV and cash balance in the browser. This is informational, not a broker control.
+- **[Open Team Workspaces](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/#workspace)** — On the separate Azure deployment (sign-in is off in the Hugging Face app), sign in to review paper proposals against workspace policy and agent budgets. A different authorized person must approve; approval records a decision, not an order.
 - **[Run locally](#local-paper-quickstart)** — Test the Python risk engine and its SHA-256 audit trail without broker credentials. For agents, connect the [local MCP server](#mcp-server) or the [optional stdio proxy](#optional-paper-mcp-proxy).
 
-[Watch the 54-second launch demo](https://youtu.be/sjqy-Yw7o90) · [Plans](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/pricing) · [Privacy](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/privacy) · [Terms](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/terms)
+[Watch the 54-second launch demo](https://youtu.be/sjqy-Yw7o90) · [Plans](https://hkedia08-tradegate.hf.space/pricing) · [Privacy](https://hkedia08-tradegate.hf.space/privacy) · [Terms](https://hkedia08-tradegate.hf.space/terms)
 
 ## Local paper quickstart
 
@@ -33,14 +33,14 @@ To open the local web app, run `tradegate ui` (default: `http://127.0.0.1:8790/`
 
 - **[PyPI 0.3.0](https://pypi.org/project/tradegate-firewall/0.3.0/) / [GitHub v0.3.0](https://github.com/hkedia08/tradegate/releases/tag/v0.3.0):** Includes Order Preflight, Paper Sandbox, `doctor --verify`, the stdio proxy and the seven-tool local MCP server (install the `mcp` extra). It does not include the `saas` extra or `tradegate saas`.
 - **Current source:** `python -m pip install .` installs the current core, including paper-order and preflight improvements since v0.3.0. Use `python -m pip install ".[saas]"` to run signed-in Team Workspaces with your own OIDC provider and database.
-- **Hosted app:** Offers browser preflight, a server-backed Paper Sandbox and signed-in Team Workspaces. Its [MCP setup kit](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/api/mcp-config) generates local client configuration; it is **not** a remote MCP server. The kit still displays older package guidance and lists six tools, omitting `get_agent_status`, which is present in PyPI 0.3.0 and current source.
+- **Hosted app ([hkedia08-tradegate.hf.space](https://hkedia08-tradegate.hf.space/), a Hugging Face Space):** Offers browser preflight and a server-backed Paper Sandbox; sign-in is off. Its [MCP setup kit](https://hkedia08-tradegate.hf.space/api/mcp-config) generates local client configuration for the seven-tool local server; it is **not** a remote MCP server. Signed-in Team Workspaces run on a separate Azure deployment, which served an older preflight build and a six-tool setup kit when this was written.
 
 ## Read-Only Cash-Equity Order Preflight
 
 Open the hosted app or `tradegate ui`. No account or broker credentials needed. Paste or open a holdings CSV such as this synthetic sample, choose USD, enter `500` as available cash, then check a buy of `1` share of `AAPL` at `200`.
 
 > [!WARNING]
-> The CSV safeguards below (blocking shifted columns, ambiguous price headers and over-long numbers) are in current source, not in PyPI 0.3.0 or the hosted app as of this writing; those builds can accept such a CSV and report a misleading result. Until a host passes the deployment check (see [Interactive Web UI](#interactive-web-ui)), don't rely on it for these checks. From a clone of this repository, run current source with `python -m pip install .` then `tradegate ui`, and use the canonical headers with grouped values quoted.
+> The CSV safeguards below (blocking shifted columns, ambiguous price headers and over-long numbers) are in current source, not in PyPI 0.3.0 or older hosted builds such as the separate Azure deployment; those builds can accept such a CSV and report a misleading result. The Hugging Face app served commit `d5f95d2` with these safeguards when this was written. Until a host passes the deployment check (see [Interactive Web UI](#interactive-web-ui)), don't rely on it for these checks. From a clone of this repository, run current source with `python -m pip install .` then `tradegate ui`, and use the canonical headers with grouped values quoted.
 
 To share or keep the current-source preflight as one file, run `tradegate export-preflight -o tradegate-preflight.html` from that install (add `--revision $(git rev-parse HEAD)` to record the commit; it only creates a new `.html` file and never overwrites one). The file opens directly from disk in a browser, with no server, install or account. It inlines the same engine, controller and styles as the web app, contains only the Order Preflight (CSV upload or paste, before/after impact, manual limits, local-rules goal preview, Clear All), and its Content-Security-Policy blocks all network requests; server and on-device AI are not included. It saves nothing itself; use **Clear All** to erase inputs. The banner shows the package version, recorded commit and engine hashes, and the command prints the file's SHA-256.
 
@@ -219,7 +219,7 @@ Measured wall-clock latency (8 scenarios): median=15.439 ms | p95=51.742 ms | ma
 
 ## Interactive Web UI
 
-The [hosted app](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/) opens on Preflight; select **Paper Sandbox** for a separate, server-backed simulation. It does not connect to your broker or protect your local agent.
+The [hosted app](https://hkedia08-tradegate.hf.space/) opens on Preflight; select **Paper Sandbox** for a separate, server-backed simulation. It does not connect to your broker or protect your local agent.
 
 Run the same entry point locally. No extra dependency or external service is needed for Preflight and the paper sandbox:
 
@@ -245,7 +245,7 @@ For separate visitor sandboxes, run `tradegate ui --host 0.0.0.0 --port 8790 --n
 
 For a hosted UI, set these optional environment variables before starting `tradegate ui`:
 
-- `PUBLIC_BASE_URL` sets the canonical URL, social preview URLs and sitemap location. It defaults to `https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io`. Use an absolute HTTP(S) URL without credentials, a query or a fragment. Trailing slashes are removed; invalid values log a warning and use the default.
+- `PUBLIC_BASE_URL` sets the canonical URL, social preview URLs and sitemap location. It defaults to `https://hkedia08-tradegate.hf.space`; set it on any other deployment so its pages don't point search engines to the default app. Use an absolute HTTP(S) URL without credentials, a query or a fragment. Trailing slashes are removed; invalid values log a warning and use the default.
 - `GOOGLE_SITE_VERIFICATION` is the **public content value** from the Google Search Console HTML tag, not the entire tag. Leave it unset to omit verification metadata.
 
 `/robots.txt` points to `/sitemap.xml` and asks crawlers to skip `/api/`, `/auth/` and `/healthz`. The sitemap lists the landing, pricing, privacy and terms pages. Both files and the self-hosted `/og-image.svg` preview are served without opening a sandbox session.
@@ -261,7 +261,7 @@ The separate **Paper Sandbox** tab provides an isolated `$100,000` paper account
 
 ## Team Workspaces (Optional Sign-In)
 
-Sign in from the hosted [Team Workspace tab](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/#workspace) to review paper proposals. To self-host this workflow, use **current source** with the `saas` extra; it is **off by default** without operator configuration. Anonymous Preflight, Paper Sandbox and local MCP do not depend on sign-in.
+Sign in from the [Team Workspace tab](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/#workspace) on the separate Azure deployment to review paper proposals; sign-in is off in the Hugging Face app. To self-host this workflow, use **current source** with the `saas` extra; it is **off by default** without operator configuration. Anonymous Preflight, Paper Sandbox and local MCP do not depend on sign-in.
 
 When it is enabled, a signed-in owner can:
 

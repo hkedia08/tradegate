@@ -818,7 +818,7 @@ def test_cli_ui_argument_parsing() -> None:
     assert args.no_browser is True
 
 
-_PUBLIC_DEFAULT = "https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io"
+_PUBLIC_DEFAULT = "https://hkedia08-tradegate.hf.space"
 
 
 @pytest.mark.parametrize(

@@ -40,7 +40,7 @@ from .sandbox import (
 )
 
 MAX_BODY_BYTES = 64 * 1024
-_DEFAULT_PUBLIC_BASE_URL = "https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io"
+_DEFAULT_PUBLIC_BASE_URL = "https://hkedia08-tradegate.hf.space"
 _PAGE_TITLE = "TradeGate — Free In-Browser Order Risk Preflight & AI Trading Firewall"
 _PAGE_DESCRIPTION = (
     "Check a proposed stock trade against your holdings CSV, cash and risk limits in your browser. "

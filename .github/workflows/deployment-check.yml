@@ -8,7 +8,7 @@ on:
       url:
         description: Deployment base URL
         required: true
-        default: https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io
+        default: https://hkedia08-tradegate.hf.space
       expect_revision:
         description: Full git SHA the deployment must report (blank to compare assets only)
         required: false
