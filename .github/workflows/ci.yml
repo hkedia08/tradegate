@@ -132,7 +132,7 @@ jobs:
                   if attempt == 29:
                       raise
                   time.sleep(1)
-          for path in ("/", "/pricing", "/privacy", "/terms", "/assets/preflight.js", "/assets/workspace.js"):
+          for path in ("/", "/pricing", "/privacy", "/terms", "/assets/preflight.js", "/assets/preflight-ui.js", "/assets/workspace.js"):
               with urlopen(base + path, timeout=5) as response:
                   assert response.status == 200 and response.read(), path
           with urlopen(base + "/api/account", timeout=5) as response:

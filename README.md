@@ -42,6 +42,8 @@ Open the hosted app or `tradegate ui`. No account or broker credentials needed. 
 > [!WARNING]
 > The CSV safeguards below (blocking shifted columns, ambiguous price headers and over-long numbers) are in current source, not in PyPI 0.3.0 or the hosted app as of this writing; those builds can accept such a CSV and report a misleading result. Until a host passes the deployment check (see [Interactive Web UI](#interactive-web-ui)), don't rely on it for these checks. From a clone of this repository, run current source with `python -m pip install .` then `tradegate ui`, and use the canonical headers with grouped values quoted.
 
+To share or keep the current-source preflight as one file, run `tradegate export-preflight -o tradegate-preflight.html` from that install (add `--revision $(git rev-parse HEAD)` to record the commit). The file opens directly from disk in a browser, with no server, install or account. It inlines the same engine, controller and styles as the web app, contains only the Order Preflight (CSV upload or paste, before/after impact, manual limits, local-rules goal preview, Clear All), and its Content-Security-Policy blocks all network requests; server and on-device AI are not included. It saves nothing itself; use **Clear All** to erase inputs. The banner shows the package version, recorded commit and engine hashes, and the command prints the file's SHA-256.
+
 ```csv
 symbol,quantity,average_price,last_price
 AAPL,2,180.00,200.00
@@ -234,7 +236,7 @@ docker build -t tradegate .
 docker run --rm -p 127.0.0.1:8790:8790 tradegate
 ```
 
-To make a deployment verifiable, build with `--build-arg TRADEGATE_BUILD_REVISION=$(git rev-parse HEAD)`; `/healthz` then reports the package version, that revision and SHA-256 hashes of the served browser assets. From a checkout of the same revision, `python -m tradegate.deploy_check --url <deployment URL> --expect-revision <sha>` issues GET requests only and exits non-zero if the assets, MCP setup-kit tool list, version or revision differ. The manual **Deployment check** GitHub workflow runs the same check.
+To make a deployment verifiable, build with `--build-arg TRADEGATE_BUILD_REVISION=$(git rev-parse HEAD)`; `/healthz` then reports the package version, that revision and SHA-256 hashes of the served browser assets. Without that variable, a package installed with pip directly from `git+https://github.com/hkedia08/tradegate.git@<full commit SHA>` reports the commit pip recorded; other installs (PyPI wheels, local folders, other repositories) and a malformed `TRADEGATE_BUILD_REVISION` report no revision. From a checkout of the same revision, `python -m tradegate.deploy_check --url <deployment URL> --expect-revision <sha>` issues GET requests only and exits non-zero if the assets, MCP setup-kit tool list, version or revision differ. The manual **Deployment check** GitHub workflow runs the same check.
 
 <details>
 <summary>Hosting options and Paper Sandbox features</summary>

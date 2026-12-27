@@ -1,8 +1,9 @@
-"""Command-line interface for TradeGate (`proxy`, `init`, `verify`, `doctor`, `demo`, `ui`, `mcp`, `saas`)."""
+"""TradeGate command line: proxy, init, verify, doctor, demo, ui, export-preflight, mcp and saas."""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -172,6 +173,23 @@ def _cmd_ui(args: argparse.Namespace) -> int:
     )
 
 
+def _cmd_export_preflight(args: argparse.Namespace) -> int:
+    from tradegate.ui.offline_export import build_offline_html
+
+    revision = args.revision.strip().lower() if args.revision else None
+    try:
+        page = build_offline_html(revision)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    out = Path(args.output)
+    payload = page.encode("utf-8")
+    out.write_bytes(payload)
+    print(f"Wrote {out} ({len(payload)} bytes)")
+    print(f"sha256 {hashlib.sha256(payload).hexdigest()}")
+    return 0
+
+
 def _cmd_saas(args: argparse.Namespace) -> int:
     """Operator commands for optional team workspaces. Needs only SAAS_DATABASE_URL (never prints it)."""
     url = os.environ.get("SAAS_DATABASE_URL", "").strip()
@@ -321,6 +339,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_ui.add_argument("--no-browser", action="store_true", help="Do not open a browser window automatically.")
     p_ui.set_defaults(func=_cmd_ui)
+
+    p_export = sub.add_parser(
+        "export-preflight",
+        help="Write the read-only Order Preflight as one offline HTML file (no server or network needed).",
+    )
+    p_export.add_argument("--output", "-o", required=True, help="Path of the .html file to write.")
+    p_export.add_argument(
+        "--revision",
+        help="Full git commit SHA of this source to record in the file's stamp (optional).",
+    )
+    p_export.set_defaults(func=_cmd_export_preflight)
 
     p_saas = sub.add_parser(
         "saas",

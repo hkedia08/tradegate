@@ -1023,6 +1023,75 @@ def test_ui_primary_read_only_order_preflight_entry_and_asset(ui_server: tuple[s
     assert "localStorage" not in pf_js
     assert "sessionStorage" not in pf_js
 
+    # The controller is a separate asset so the offline export reuses it unchanged; it loads before app.js.
+    assert html.index("/assets/preflight.js") < html.index("/assets/preflight-ui.js") < html.index("/assets/app.js")
+    status, ui_js, ui_hdrs = _http_request_full(base_url, "GET", "/assets/preflight-ui.js")
+    assert status == 200
+    assert "javascript" in ui_hdrs.get("content-type", "")
+    assert "initPreflightUI" in ui_js
+    assert "localStorage." not in ui_js
+    assert "sessionStorage." not in ui_js
+
+
+def test_offline_preflight_export_is_self_contained(tmp_path: Path) -> None:
+    import base64
+    import hashlib
+    import html as html_lib
+    import json
+    import re
+
+    from tradegate.cli import main as cli_main
+    from tradegate.ui import offline_export
+
+    out = tmp_path / "preflight.html"
+    sha = "b6587862a08e83b3ef9c8090bea978183a4935b5"
+    assert cli_main(["export-preflight", "-o", str(out), "--revision", sha.upper()]) == 0
+    page = out.read_bytes().decode("utf-8")
+    assert "\r" not in page
+    assert 'data-tg-offline="1"' in page
+    assert "OFFLINE FILE" in page
+    assert f"source {sha[:12]}" in page
+
+    # No external resources: everything is inline and the CSP blocks network access.
+    assert "<script src" not in page
+    assert '<link rel="stylesheet"' not in page
+    assert set(re.findall(r"https?://[^\s\"')]+", page)) <= {"http://www.w3.org/2000/svg"}
+    csp = re.search(r'http-equiv="Content-Security-Policy" content="([^"]+)"', page).group(1)
+    assert "default-src 'none'" in csp
+    assert "connect-src 'none'" in csp
+    assert "'unsafe-inline'" not in csp.split("script-src", 1)[1].split(";", 1)[0]
+    scripts = re.findall(r"<script>(.*?)</script>", page, flags=re.S)
+    assert len(scripts) == 3
+    for code in scripts:
+        digest = base64.b64encode(hashlib.sha256(code.encode("utf-8")).digest()).decode()
+        assert f"'sha256-{digest}'" in csp
+
+    # Same maintained engine and controller, stamped by their LF-normalised hashes.
+    stamp = json.loads(html_lib.unescape(re.search(r'name="tradegate-build" content="([^"]+)"', page).group(1)))
+    assert stamp["revision"] == sha
+    for name, code in (("preflight.js", scripts[1]), ("preflight-ui.js", scripts[2])):
+        assert stamp["assets_sha256_lf"][name] == hashlib.sha256(code.encode("utf-8")).hexdigest()
+    assert "parseHoldingsCsv" in scripts[1]
+    assert "initPreflightUI" in scripts[2]
+
+    # Only the preflight: no sandbox/workspace views, and hosted-only AI copy is removed or hidden.
+    assert 'id="preflightView"' in page
+    for absent in (
+        'id="sandboxView"',
+        'id="workspaceView"',
+        'id="modeSandboxBtn"',
+        "server AI draft",
+        "or on-device AI",
+    ):
+        assert absent not in page
+    for control in ("pfAI", "pfServerAI", "pfSetupActions", "pfCancelAI", "pfServerAINotice"):
+        tag = re.search(rf'<[a-z]+ [^>]*id="{control}"[^>]*>', page).group(0)
+        assert re.search(r"\shidden(\s|>)", tag), tag
+
+    with pytest.raises(ValueError):
+        offline_export.build_offline_html("b6587862")
+    assert cli_main(["export-preflight", "-o", str(tmp_path / "bad.html"), "--revision", "nope"]) == 2
+
 
 @pytest.fixture
 def expected_preflight_requests() -> list[str]:
@@ -2182,11 +2251,54 @@ def test_deploy_check_detects_stale_assets_and_revision(ui_server: tuple[str, Pa
 def test_build_revision_accepts_only_full_git_sha(monkeypatch: pytest.MonkeyPatch) -> None:
     from tradegate.ui import build_info
 
+    monkeypatch.setattr(build_info, "_installed_direct_url", lambda: None)
     monkeypatch.setenv(build_info.REVISION_ENV, "B010DE316F90D405A7F75905B59142E6789CB572")
     assert build_info.build_revision() == "b010de316f90d405a7f75905b59142e6789cb572"
     for raw in ("", "b010de3", "not-a-sha" * 5):
         monkeypatch.setenv(build_info.REVISION_ENV, raw)
         assert build_info.build_revision() is None
+
+
+def test_build_revision_falls_back_only_to_public_git_install(monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    from tradegate.ui import build_info
+
+    sha = "b6587862a08e83b3ef9c8090bea978183a4935b5"
+
+    def git_install(url: str = "https://github.com/hkedia08/tradegate.git", commit: object = sha) -> str:
+        return json.dumps({"url": url, "vcs_info": {"vcs": "git", "requested_revision": sha, "commit_id": commit}})
+
+    def revision(direct_url: str | None, env: str | None = None) -> str | None:
+        monkeypatch.setattr(build_info, "_installed_direct_url", lambda: direct_url)
+        if env is None:
+            monkeypatch.delenv(build_info.REVISION_ENV, raising=False)
+        else:
+            monkeypatch.setenv(build_info.REVISION_ENV, env)
+        return build_info.build_revision()
+
+    assert revision(git_install()) == sha
+    assert revision(git_install("https://github.com/hkedia08/tradegate")) == sha
+    assert revision(git_install(), env="") == sha
+    assert revision(git_install(), env="a" * 40) == "a" * 40
+    for direct_url in (
+        None,
+        "{not json",
+        "[]",
+        json.dumps({"url": "file:///C:/src/tradegate", "dir_info": {"editable": True}}),
+        json.dumps({"url": "https://example.com/tradegate_firewall-0.3.0-py3-none-any.whl", "archive_info": {}}),
+        git_install("https://github.com/someone-else/tradegate.git"),
+        git_install("https://token@github.com/hkedia08/tradegate.git"),
+        git_install(commit="B6587862A08E83B3EF9C8090BEA978183A4935B5"),
+        git_install(commit=sha[:12]),
+        git_install(commit=None),
+        json.dumps({"url": [], "vcs_info": {"vcs": "git", "commit_id": sha}}),
+        json.dumps({"url": {}, "vcs_info": {"vcs": "git", "commit_id": sha}}),
+        json.dumps({"url": "https://github.com/hkedia08/tradegate.git", "vcs_info": []}),
+        json.dumps({"url": "https://github.com/hkedia08/tradegate.git", "vcs_info": {"vcs": "hg", "commit_id": sha}}),
+    ):
+        assert revision(direct_url) is None, direct_url
+    assert revision(git_install(), env="not-a-sha") is None
 
 
 def test_ui_api_rejects_non_ascii_lookalike_symbols(ui_server: tuple[str, Path]) -> None:

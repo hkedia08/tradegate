@@ -73,6 +73,7 @@ _STATIC_ASSETS: dict[str, tuple[str, str]] = {
     "/og-image.svg": ("og-image.svg", "image/svg+xml; charset=utf-8"),
     "/assets/styles.css": ("styles.css", "text/css; charset=utf-8"),
     "/assets/preflight.js": ("preflight.js", "application/javascript; charset=utf-8"),
+    "/assets/preflight-ui.js": ("preflight-ui.js", "application/javascript; charset=utf-8"),
     "/assets/app.js": ("app.js", "application/javascript; charset=utf-8"),
     "/assets/workspace.js": ("workspace.js", "application/javascript; charset=utf-8"),
     "/assets/workspace.css": ("workspace.css", "text/css; charset=utf-8"),

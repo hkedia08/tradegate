@@ -123,10 +123,14 @@ src/tradegate/
     ├── sandbox.py           # SandboxSession + SessionProvider strategy (SingleSessionProvider, SessionManager)
     ├── metrics.py           # Zero-PII, thread-safe in-memory usage counters (GET/HEAD /api/metrics)
     ├── server.py            # ThreadingHTTPServer, declarative routes, CSP, HEAD /healthz & /api/metrics, SIGTERM cleanup
+    ├── build_info.py        # /healthz build metadata: version, git revision, served asset hashes
+    ├── offline_export.py    # `tradegate export-preflight`: single-file offline Order Preflight from the same assets
     └── static/              # Vanilla frontend assets (zero CDN/build step)
         ├── index.html       # Semantic markup (Apple-inspired plain-English desk)
         ├── styles.css       # Dark glass bento layout, WCAG AA+ contrast, 1280x720 fit
-        ├── app.js           # Client state, 4-step pipeline visualizer, sheets & audit filters
+        ├── preflight.js     # Order Preflight engine: CSV parsing, exact decimal math, limit decisions
+        ├── preflight-ui.js  # Order Preflight controller, shared by the hosted page and the offline export
+        ├── app.js           # Mode switcher, Paper Sandbox state, 4-step pipeline visualizer, sheets & audit filters
         ├── workspace.js     # Team Workspace UI (only talks to /auth/* and /api/saas/*)
         └── workspace.css    # Teal, responsive, accessible workspace styles
 ```
