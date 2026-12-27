@@ -15,6 +15,11 @@ RUN pip install --no-cache-dir ".[yaml,saas]" \
 
 USER tradegate
 
+# Release builds pass the full git SHA so /healthz and `python -m tradegate.deploy_check` can prove what is live.
+ARG TRADEGATE_BUILD_REVISION=""
+ENV TRADEGATE_BUILD_REVISION=${TRADEGATE_BUILD_REVISION}
+LABEL org.opencontainers.image.revision=${TRADEGATE_BUILD_REVISION}
+
 EXPOSE 8790
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \

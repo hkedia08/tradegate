@@ -1211,17 +1211,24 @@
 
     if ($("mcpLocalVerifyCode")) {
       $("mcpLocalVerifyCode").textContent = [
-        "# Option A: Published PyPI (paper-only, zero credentials)",
-        "pip install tradegate-firewall",
+        "# Option A: Published PyPI 0.3.0+ (paper-only, zero credentials; [mcp] adds the local MCP server)",
+        'pip install "tradegate-firewall[mcp]>=0.3.0"',
         `tradegate init --preset ${presetId}`,
-        "tradegate doctor --config policy.yaml",
+        "tradegate doctor --config policy.yaml --verify",
         "tradegate demo",
         "",
-        "# Option B: From this source checkout (includes the latest paper checks)",
-        "pip install .",
+        "# Option B: From this source checkout (adds unreleased changes since 0.3.0)",
+        'pip install ".[mcp]"',
         `tradegate init --preset ${presetId}`,
         "tradegate doctor --config policy.yaml --verify",
       ].join("\n");
+    }
+    if ($("mcpLocalServerCode")) {
+      $("mcpLocalServerCode").textContent = mcpCache.local_mcp_json || "";
+    }
+    if ($("mcpToolList")) {
+      const tools = mcpCache.tools || [];
+      $("mcpToolList").textContent = `${tools.length} tools: ${tools.join(", ")}`;
     }
     if ($("mcpGeneratedConfig")) $("mcpGeneratedConfig").textContent = generated;
     if ($("genYamlLabel")) $("genYamlLabel").textContent = `2. policy.yaml — preset: ${presetId}`;
@@ -1230,14 +1237,14 @@
     }
     if ($("mcpCliCode")) {
       $("mcpCliCode").textContent = [
-        "# 1. Install TradeGate (use `pip install .` from source for the latest paper checks)",
-        "pip install tradegate-firewall",
+        "# 1. Install TradeGate 0.3.0+ (or `pip install .` from source for unreleased changes)",
+        'pip install "tradegate-firewall>=0.3.0"',
         "",
         `# 2. Generate curated paper policy.yaml (${presetId})`,
         `tradegate init --preset ${presetId}`,
         "",
-        "# 3. Validate setup & run reproducible local paper demo (zero credentials, no live orders)",
-        "tradegate doctor --config policy.yaml && tradegate demo",
+        "# 3. Validate setup, verify paper behavior & run the local demo (zero credentials, no live orders)",
+        "tradegate doctor --config policy.yaml --verify && tradegate demo",
         "",
         `# 4. Optional: wrap ${broker.name} (paper/sandbox) in 1 line`,
         `tradegate proxy --policy policy.yaml --broker-profile ${broker.id} -- ${(broker.upstream_cmd || []).join(" ")}`,
@@ -1598,7 +1605,11 @@
       updateReadinessChecklist();
       const rerunLabel = recorded ? "Start next proposal" : $("pfGoal").value.trim() ? "Review goal" : "Re-run Now";
       if ($("pfStaleRerunBtn")) $("pfStaleRerunBtn").textContent = rerunLabel;
-      if (!pfState.hasResult || pfState.isStale) return;
+      if (!pfState.hasResult) return;
+      if (pfState.isStale) {
+        updateStaleVerdict();
+        return;
+      }
       pfState.isStale = true;
       const body = $("pfResultBody");
       const scopeEl = $("pfResultScope");
@@ -1614,6 +1625,35 @@
         body.prepend(banner);
         body.classList.add("pf-result-stale");
       }
+      updateStaleVerdict();
+    }
+
+    // A stale verdict must never keep reading as a current pass; invalid holdings also hide the old figures.
+    function updateStaleVerdict() {
+      const box = $("pfVerdictBox");
+      if (!pfState.isStale || !box) return;
+      if (!box.dataset.previousStatus) box.dataset.previousStatus = box.dataset.status;
+      box.dataset.status = "STALE";
+      box.classList.remove("ok", "breach");
+      box.classList.add("warn");
+      const csvErrors = pfState.csvResult?.errors || [];
+      const title = box.querySelector(".pf-verdict-title");
+      const note = box.querySelector(".pf-verdict-head + .pf-verdict-note");
+      if (title) {
+        title.textContent = csvErrors.length ? "CANNOT EVALUATE — FIX HOLDINGS CSV" : "OUT OF DATE — RE-RUN PREFLIGHT";
+      }
+      if (note) {
+        note.textContent = csvErrors.length
+          ? `The holdings CSV now has ${csvErrors.length} blocking issue${csvErrors.length === 1 ? "" : "s"}, so the previous result no longer applies. First issue: ${csvErrors[0]}`
+          : "Inputs changed after this check. The figures below describe the previous inputs, not a current result.";
+      }
+      const recovery = box.querySelector(".pf-recovery-row");
+      if (recovery) {
+        recovery.innerHTML = csvErrors.length
+          ? '<button type="button" class="btn-sm btn-white" data-pf-action="focus-missing">Fix Holdings CSV</button>'
+          : "";
+      }
+      $("pfResultBody").classList.toggle("pf-result-invalid", csvErrors.length > 0);
     }
 
     function updateLtpHint() {
@@ -1625,7 +1665,8 @@
         delete btn.dataset.ltp;
         return;
       }
-      const holdings = pfState.csvResult?.holdings || [];
+      // Never offer a price from a snapshot that has blocking issues (e.g. ambiguous price columns).
+      const holdings = pfState.csvResult?.ok ? pfState.csvResult.holdings : [];
       const match = holdings.find((h) => h.symbol === symRes.symbol);
       if (match) {
         btn.hidden = false;
@@ -1635,6 +1676,21 @@
         btn.hidden = true;
         delete btn.dataset.ltp;
       }
+    }
+
+    function describeCsvMapping(parsed) {
+      const names = parsed?.matchedHeaders;
+      // An ambiguous header has no single accepted mapping, so none is shown.
+      if (!names || parsed.errors.some((e) => e.startsWith("Ambiguous CSV"))) return "";
+      return [
+        ["symbol", "symbol"],
+        ["quantity", "quantity"],
+        ["last_price", "valuation price (LTP)"],
+        ["average_price", "average cost"],
+      ]
+        .filter(([key]) => names[key])
+        .map(([key, label]) => `${label} ← "${names[key]}"`)
+        .join(" · ");
     }
 
     function refreshCsvPreview() {
@@ -1683,6 +1739,11 @@
         if (parsed.format) {
           lines.push(`<div><strong>Detected format:</strong> ${esc(parsed.format)} (${parsed.holdings.length} valid row${parsed.holdings.length === 1 ? "" : "s"})</div>`);
         }
+        const mapping = describeCsvMapping(parsed);
+        if (mapping) {
+          const label = parsed.errors.length ? "Columns detected (not used until the CSV issues are fixed)" : "Columns used";
+          lines.push(`<div id="pfCsvMapping"><strong>${label}:</strong> ${esc(mapping)}</div>`);
+        }
         if (parsed.errors.length > 0) {
           lines.push(
             `<div><strong>Blocking CSV errors:</strong><ul>${parsed.errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul></div>`
@@ -1709,8 +1770,8 @@
       const positionOver = draft && m && breachingSymbols.has(m.symbol);
       const cashBelow = draft && res.breaches.some((b) => b.code === "MIN_CASH_RESERVE");
       const weightAfter = m && displayWeightAfter(m.symbol, m.symWeightAfterPct);
-      const cashBefore = m && PF.formatCashAmount(m.cashBefore, cur);
-      const cashAfter = m && PF.formatCashAmount(m.cashAfter, cur);
+      const cashBefore = m && m.exact.cashBefore;
+      const cashAfter = m && m.exact.cashAfter;
       const fee = m && PF.formatBreachAmount(m.estimatedFee, 0, cur);
       const reviewLimits = draft
         ? '<button type="button" class="btn-sm" data-pf-action="review-goal">Review Limits (Goal Draft)</button>'
@@ -1806,6 +1867,13 @@
         </div>`,
       ];
 
+      const mappingText = m && describeCsvMapping(res.csvResult);
+      if (mappingText) {
+        parts.push(
+          `<div class="pf-verdict-note" id="pfMappingNote"><strong>Holdings read as:</strong> ${esc(mappingText)}. Check this matches your export before relying on the figures.</div>`
+        );
+      }
+
       if (res.blockers.length > 0) {
         parts.push(`
           <div>
@@ -1857,25 +1925,25 @@
                     <td class="pf-row-head">Available Cash</td>
                     <td class="num" data-label="Before">${esc(cashBefore)}</td>
                     <td class="num" data-label="After">${esc(cashAfter)}</td>
-                    <td class="num" data-label="Change" style="${deltaCls}">${esc(PF.formatCashAmount(m.cashDelta, cur, true))}</td>
+                    <td class="num" data-label="Change" style="${deltaCls}">${esc(m.exact.cashDelta)}</td>
                   </tr>
                   <tr>
                     <td class="pf-row-head">Holdings Value</td>
-                    <td class="num" data-label="Before">${esc(fmtCur(m.holdingsValBefore, cur))}</td>
-                    <td class="num" data-label="After">${esc(fmtCur(m.holdingsValAfter, cur))}</td>
-                    <td class="num" data-label="Change">${esc(fmtSignedCur(m.holdingsValAfter - m.holdingsValBefore, cur))}</td>
+                    <td class="num" data-label="Before">${esc(m.exact.holdingsBefore)}</td>
+                    <td class="num" data-label="After">${esc(m.exact.holdingsAfter)}</td>
+                    <td class="num" data-label="Change">${esc(m.exact.holdingsDelta)}</td>
                   </tr>
                   <tr>
                     <td class="pf-row-head">Total Equity</td>
-                    <td class="num" data-label="Before">${esc(fmtCur(m.equityBefore, cur))}</td>
-                    <td class="num" data-label="After">${esc(fmtCur(m.equityAfter, cur))}</td>
-                    <td class="num" data-label="Change">${esc(fmtSignedCur(m.equityAfter - m.equityBefore, cur))}</td>
+                    <td class="num" data-label="Before">${esc(m.exact.equityBefore)}</td>
+                    <td class="num" data-label="After">${esc(m.exact.equityAfter)}</td>
+                    <td class="num" data-label="Change">${esc(m.exact.equityDelta)}</td>
                   </tr>
                   <tr>
                     <td class="pf-row-head">${esc(m.symbol)} (${esc(fmtQty(m.symQtyBefore))} &rarr; ${esc(fmtQty(m.symQtyAfter))})</td>
-                    <td class="num" data-label="Before">${esc(fmtCur(m.symValBefore, cur))} (${esc(fmtPct(m.symWeightBeforePct))})</td>
-                    <td class="num" data-label="After">${esc(fmtCur(m.symValAfter, cur))} (${esc(weightAfter)})</td>
-                    <td class="num" data-label="Change">${esc(fmtSignedCur(m.symValAfter - m.symValBefore, cur))}</td>
+                    <td class="num" data-label="Before">${esc(m.exact.symbolBefore)} (${esc(fmtPct(m.symWeightBeforePct))})</td>
+                    <td class="num" data-label="After">${esc(m.exact.symbolAfter)} (${esc(weightAfter)})</td>
+                    <td class="num" data-label="Change">${esc(m.exact.symbolDelta)}</td>
                   </tr>
                   <tr>
                     <td class="pf-row-head">Gross Exposure</td>
@@ -1977,7 +2045,7 @@
 
       pfState.hasResult = true;
       pfState.isStale = false;
-      container.classList.remove("pf-result-stale");
+      container.classList.remove("pf-result-stale", "pf-result-invalid");
       if ($("pfResultScope")) $("pfResultScope").textContent = DEFAULT_SCOPE_TEXT;
       container.innerHTML = parts.join("");
       const verdictEl = $("pfVerdictBox");
@@ -2484,7 +2552,7 @@
       if (fmtDet) fmtDet.open = false;
       setPasteOpen(false);
       refreshCsvPreview();
-      $("pfResultBody").classList.remove("pf-result-stale");
+      $("pfResultBody").classList.remove("pf-result-stale", "pf-result-invalid");
       $("pfResultBody").innerHTML = EMPTY_RESULT_HTML;
       if ($("pfResultScope")) $("pfResultScope").textContent = DEFAULT_SCOPE_TEXT;
       updateReadinessChecklist();

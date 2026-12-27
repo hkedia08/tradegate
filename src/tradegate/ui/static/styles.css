@@ -2627,6 +2627,10 @@ dialog::backdrop {
   color: var(--text-secondary);
 }
 
+.pf-result-invalid > :not(.pf-stale-banner):not(.pf-verdict-box) {
+  display: none;
+}
+
 @media (max-width: 1020px) {
   .pf-grid { grid-template-columns: 1fr; }
 }

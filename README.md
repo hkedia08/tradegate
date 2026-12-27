@@ -39,6 +39,9 @@ To open the local web app, run `tradegate ui` (default: `http://127.0.0.1:8790/`
 
 Open the hosted app or `tradegate ui`. No account or broker credentials needed. Paste or open a holdings CSV such as this synthetic sample, choose USD, enter `500` as available cash, then check a buy of `1` share of `AAPL` at `200`.
 
+> [!WARNING]
+> The CSV safeguards below (blocking shifted columns, ambiguous price headers and over-long numbers) are in current source, not in PyPI 0.3.0 or the hosted app as of this writing; those builds can accept such a CSV and report a misleading result. Until a host passes the deployment check (see [Interactive Web UI](#interactive-web-ui)), don't rely on it for these checks. From a clone of this repository, run current source with `python -m pip install .` then `tradegate ui`, and use the canonical headers with grouped values quoted.
+
 ```csv
 symbol,quantity,average_price,last_price
 AAPL,2,180.00,200.00
@@ -54,7 +57,7 @@ With no fees or custom limits entered, **Run Read-Only Preflight** shows $300.00
 - **Bring your real holdings CSV:** supports Trading Desk canonical headers (`symbol,quantity,average_price,last_price`) and Zerodha Kite exports (`Instrument,Qty.,Avg. cost,LTP`).
 - **Private in-browser preflight:** holdings, cash balances, and proposed orders stay in browser memory; preflight does not persist them in Web Storage or cookies. Local rules and on-device drafting keep your goal here, too. Only the separate opt-in server AI drafting action, when operator-configured, sends your entered goal text and snapshot currency to the server and its model provider.
 - **Explicit currency & zero invented inputs:** choose `INR` or `USD` per snapshot and supply your own available cash, optional risk limits, and proposed trade price/quantity.
-- **Exact limit comparisons:** preflight compares plain decimals (up to 32 digits on each side of the decimal point) before rounding for display. Quote grouped values such as `"1,234.50"` in CSVs. Rows with shifted columns, ambiguous price/quantity headers or malformed quotes block evaluation.
+- **Exact limit comparisons:** preflight compares plain decimals (up to 32 digits on each side of the decimal point) before rounding for display. Quote grouped values such as `"1,234.50"` in CSVs. In current source, rows with shifted columns, ambiguous price/quantity headers or malformed quotes block evaluation (see the warning above for older builds).
 - **Risk assistant:** enter `cap each holding at 35%, keep ₹20,000 cash` or `cap each holding at 25% and keep $2,000 cash` for the selected currency. Both clauses are required (160 characters total, up to two decimal places). Choose **Preview limits** for deterministic local rules, edit the cap or reserve, then **Apply to this check only & run**. Step 3 still applies: conflicting limits or malformed numbers block the check; truly blank limits are unchecked and blank fees are not deducted. The verdict shows extra precision when rounding would hide a goal breach. Change quantity and explicitly apply again to compare, or **Clear goal** to return to manual checks without losing the CSV. No policy is written.
 - **Optional on-device drafting:** try `Limit every position to 35 percent and retain at least $200 in cash` with **Draft with on-device AI**. Requires the browser `LanguageModel` (Prompt API) in a secure context. If the browser offers a model download, **Set up on-device AI** explicitly requests it and shows progress. It may use several GB of data and disk space; cancelling stops the page's setup request, but the browser may continue its download. Setup does not use a goal or run a check. Alternatively, use **Preview limits** with local rules, without downloading anything. Once ready, drafting is a separate click: one cancellable prompt with a 15-second timeout and no cloud fallback. Only the bounded goal text goes to the model. Local rules verify both limits and reject extra instructions, unsupported units or mismatched output. The draft cannot select a profile, grant permissions, record a proposal or decide the verdict.
 - **Optional server AI:** a server operator can set `TRADEGATE_AI_BASE_URL` (OpenAI-compatible base, e.g. a loopback `/v1` URL), `TRADEGATE_AI_API_KEY` and `TRADEGATE_AI_MODEL` before starting the UI. Opening the Risk Assistant checks availability without sending a goal. Only when enabled does it show **Send goal and draft with server AI**, which sends the bounded goal and currency to TradeGate and the configured provider. TradeGate does not store or log them; provider retention is governed separately. There is no automatic fallback, and AI returns only a grounded editable draft. Use local rules or on-device AI for goals that must stay on the device.
@@ -230,6 +233,8 @@ With `--no-browser`, open `http://127.0.0.1:8790/` yourself. Use the included no
 docker build -t tradegate .
 docker run --rm -p 127.0.0.1:8790:8790 tradegate
 ```
+
+To make a deployment verifiable, build with `--build-arg TRADEGATE_BUILD_REVISION=$(git rev-parse HEAD)`; `/healthz` then reports the package version, that revision and SHA-256 hashes of the served browser assets. From a checkout of the same revision, `python -m tradegate.deploy_check --url <deployment URL> --expect-revision <sha>` issues GET requests only and exits non-zero if the assets, MCP setup-kit tool list, version or revision differ. The manual **Deployment check** GitHub workflow runs the same check.
 
 <details>
 <summary>Hosting options and Paper Sandbox features</summary>

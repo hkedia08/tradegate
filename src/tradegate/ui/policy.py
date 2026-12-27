@@ -353,14 +353,14 @@ def build_mcp_config_payload() -> dict[str, Any]:
         {"id": "langgraph", "name": "LangGraph", "file": "graph.py", "kind": "python_langgraph"},
     ]
     local_paper_quickstart = (
-        "# Option A: Published PyPI (paper-only, zero credentials)\n"
-        "pip install tradegate-firewall\n"
+        "# Option A: Published PyPI 0.3.0+ (paper-only, zero credentials; [mcp] adds the local MCP server)\n"
+        'pip install "tradegate-firewall[mcp]>=0.3.0"\n'
         "tradegate init --preset strict-sandbox\n"
-        "tradegate doctor --config policy.yaml\n"
+        "tradegate doctor --config policy.yaml --verify\n"
         "tradegate demo\n"
         "\n"
-        "# Option B: From this source checkout (includes the latest paper checks)\n"
-        "pip install .\n"
+        "# Option B: From this source checkout (adds unreleased changes since 0.3.0)\n"
+        'pip install ".[mcp]"\n'
         "tradegate init --preset strict-sandbox\n"
         "tradegate doctor --config policy.yaml --verify"
     )
@@ -376,10 +376,10 @@ def build_mcp_config_payload() -> dict[str, Any]:
         "brokers": brokers,
         "presets": list_presets(),
         "cli_commands": {
-            "install": "pip install tradegate-firewall",
-            "install_mcp": 'pip install "tradegate-firewall[mcp]"',
+            "install": 'pip install "tradegate-firewall>=0.3.0"',
+            "install_mcp": 'pip install "tradegate-firewall[mcp]>=0.3.0"',
             "init_preset": "tradegate init --preset strict-sandbox",
-            "doctor_published": "tradegate doctor --config policy.yaml",
+            "doctor_published": "tradegate doctor --config policy.yaml --verify",
             "verify_local": "tradegate doctor --config policy.yaml --verify",
             "run_proxy": "tradegate proxy --policy policy.yaml --broker-profile alpaca -- uvx alpaca-mcp-server",
             "run_ui": "tradegate ui",

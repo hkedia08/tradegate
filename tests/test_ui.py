@@ -448,7 +448,9 @@ def test_ui_live_policy_audit_download_and_mcp_config(ui_server: tuple[str, Path
     assert "tradegate-mcp" in mcp["local_mcp_json"]
     assert "alpaca-paper" in mcp["alpaca_mcp_json"]
     assert "get_agent_status" in mcp["tools"] and len(set(mcp["tools"])) == 7
-    assert "tradegate-firewall[mcp]" in mcp["cli_commands"]["install_mcp"]
+    assert "tradegate-firewall[mcp]>=0.3.0" in mcp["cli_commands"]["install_mcp"]
+    assert mcp["cli_commands"]["doctor_published"] == "tradegate doctor --config policy.yaml --verify"
+    assert 'pip install "tradegate-firewall[mcp]>=0.3.0"' in mcp["local_paper_quickstart"]
     assert "Option A: Published PyPI" in mcp["local_paper_quickstart"]
     assert "Option B: From this source checkout" in mcp["local_paper_quickstart"]
     assert "tradegate doctor --config policy.yaml --verify" in mcp["local_paper_quickstart"]
@@ -1687,6 +1689,84 @@ def test_preflight_risk_assistant_small_fee_and_invalid_optional_numbers(
         browser.close()
 
 
+@pytest.mark.parametrize("width", [390, 1366])
+def test_preflight_invalid_snapshot_replaces_stale_pass(ui_server: tuple[str, Path], width: int) -> None:
+    """Editing holdings into an ambiguous CSV must not leave the previous pass readable as current."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as pw:
+        if not Path(pw.chromium.executable_path).exists():
+            pytest.skip("Playwright Chromium not installed")
+        browser = pw.chromium.launch()
+        page = browser.new_page(viewport={"width": width, "height": 844}, is_mobile=width < 500)
+        page.set_default_timeout(3000)
+        page.goto(ui_server[0])
+        page.click("#pfPasteToggleBtn")
+        page.fill("#pfCsvText", "symbol,quantity,average_price,last_price\nAAPL,2,180,200")
+        page.select_option("#pfCurrency", "USD")
+        for field, value in {"pfCash": "500", "pfSymbol": "AAPL", "pfQty": "1", "pfPrice": "200"}.items():
+            page.fill(f"#{field}", value)
+        page.click("#pfLimitsDetails summary")
+        page.fill("#pfLimPosPct", "67")
+        mapping = 'symbol ← "symbol" · quantity ← "quantity" · valuation price (LTP) ← "last_price"'
+        assert mapping in page.inner_text("#pfCsvMapping")
+        assert "Use CSV LTP (200" in page.inner_text("#pfUseLtpBtn")
+        page.click("#pfRunBtn")
+        verdict = page.locator("#pfVerdictBox")
+        assert verdict.get_attribute("data-status") == "WITHIN_LIMITS"
+        assert mapping in page.inner_text("#pfMappingNote")
+
+        page.fill("#pfCsvText", "symbol,quantity,price,last_price\nAAPL,2,180,200")
+        assert page.locator("#pfCsvMapping").count() == 0
+        assert not page.is_visible("#pfUseLtpBtn")
+        assert verdict.get_attribute("data-status") == "STALE"
+        assert verdict.get_attribute("data-previous-status") == "WITHIN_LIMITS"
+        assert "CANNOT EVALUATE — FIX HOLDINGS CSV" in verdict.inner_text()
+        assert '"price" and "last_price" both map to last_price' in verdict.inner_text()
+        assert "WITHIN USER LIMITS" not in verdict.inner_text()
+        assert not page.is_visible("#pfImpactTable")
+        page.click('[data-pf-action="focus-missing"]')
+        assert page.evaluate("document.activeElement.id") == "pfCsvText"
+        page.click("#pfStaleRerunBtn")
+        assert verdict.get_attribute("data-status") == "CANNOT_EVALUATE"
+        assert not page.is_visible("#pfImpactTable")
+
+        page.fill("#pfCsvText", "symbol,quantity,average_price,last_price\nAAPL,2,180,200")
+        page.fill("#pfLimPosPct", "66")
+        page.press("#pfLimPosPct", "Enter")
+        assert verdict.get_attribute("data-status") == "BREACH"
+        assert "44.44% to 66.67%" in page.inner_text("#pfResultBody")
+        page.fill("#pfQty", "2")
+        assert verdict.get_attribute("data-status") == "STALE"
+        assert "OUT OF DATE — RE-RUN PREFLIGHT" in verdict.inner_text()
+        assert page.is_visible("#pfImpactTable")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+        page.fill("#pfQty", "1")
+        page.press("#pfQty", "Enter")
+        assert verdict.get_attribute("data-status") == "BREACH"
+        page.fill("#pfCsvText", "symbol,quantity,average_price,last_price\nAAPL,2,1,234.50,200.00")
+        assert verdict.get_attribute("data-status") == "STALE"
+        assert "CANNOT EVALUATE — FIX HOLDINGS CSV" in verdict.inner_text()
+        assert "Row 2: expected 4 columns" in verdict.inner_text()
+        assert "Columns detected (not used until the CSV issues are fixed)" in page.inner_text("#pfCsvMapping")
+        assert not page.is_visible("#pfImpactTable")
+        assert not page.is_visible("#pfUseLtpBtn")
+
+        page.fill("#pfCsvText", "symbol,quantity,average_price,last_price\nAAPL,2,180,200")
+        assert "Use CSV LTP (200" in page.inner_text("#pfUseLtpBtn")
+        page.fill("#pfCash", "1" + "0" * 21)
+        page.press("#pfCash", "Enter")
+        cash_row = page.locator("#pfImpactTable tr").filter(has_text="Available Cash")
+        assert cash_row.locator("td").all_inner_texts() == [
+            "Available Cash",
+            "$1,000,000,000,000,000,000,000.00",
+            "$999,999,999,999,999,999,800.00",
+            "-$200.00",
+        ]
+        assert "to $999,999,999,999,999,999,800.00" in verdict.inner_text()
+        browser.close()
+
+
 def test_preflight_single_position_cap_evaluates_all_remaining_holdings() -> None:
     """Regression suite for portfolio-wide Max Single-Position Weight evaluation."""
     import shutil
@@ -2026,11 +2106,87 @@ assert.strictEqual(indian.holdings[0].last_price, 123450.5);
 assert.strictEqual(pf.evaluatePreflight({{ ...precise, csvText: "", csvResult: grouped,
   currency: "INR" }}).status, "CANNOT_EVALUATE");
 
+// A mislabelled or shifted snapshot must block the cap decision instead of revaluing holdings.
+const capCheck = {{ currency: "USD", availableCash: "500", limits: {{ maxPositionWeightPct: "66" }},
+  trade: {{ side: "BUY", symbol: "AAPL", quantity: "1", price: "200" }} }};
+const canonical = pf.evaluatePreflight({{ ...capCheck,
+  csvText: "symbol,quantity,average_price,last_price\\nAAPL,2,180,200" }});
+assert.strictEqual(canonical.status, "BREACH");
+assert.ok(canonical.breaches[0].reason.includes("44.44% to 66.67%"), canonical.breaches[0].reason);
+const relabelled = pf.evaluatePreflight({{ ...capCheck,
+  csvText: "symbol,quantity,price,last_price\\nAAPL,2,180,200" }});
+assert.strictEqual(relabelled.status, "CANNOT_EVALUATE");
+assert.strictEqual(relabelled.metrics, null);
+assert.ok(relabelled.blockers.includes(
+  'Ambiguous CSV: columns "price" and "last_price" both map to last_price. Keep only one, then re-run.'));
+const shifted = pf.evaluatePreflight({{ ...capCheck, limits: {{ maxPositionWeightPct: "68" }},
+  csvText: "symbol,quantity,average_price,last_price\\nAAPL,2,1,234.50,200.00" }});
+assert.strictEqual(shifted.status, "CANNOT_EVALUATE");
+assert.ok(shifted.blockers.some((b) => b.startsWith(
+  "Row 2: expected 4 columns (symbol, quantity, average_price, last_price), found 5.")), shifted.blockers);
+const hugeCash = pf.evaluatePreflight({{ ...capCheck, availableCash: "1" + "0".repeat(32),
+  csvText: "symbol,quantity,average_price,last_price\\nAAPL,2,180,200" }});
+assert.strictEqual(hugeCash.status, "CANNOT_EVALUATE");
+assert.ok(hugeCash.blockers.some((b) => b.includes("at most 32 digits")), hugeCash.blockers);
+
+// Accepted large balances keep distinct exact before/after cash instead of collapsing through Number.
+for (const [cash, before, after] of [
+  ["1" + "0".repeat(21), "$1,000,000,000,000,000,000,000.00", "$999,999,999,999,999,999,800.00"],
+  ["9".repeat(32) + ".99", "$99,999,999,999,999,999,999,999,999,999,999.99",
+   "$99,999,999,999,999,999,999,999,999,999,799.99"],
+]) {{
+  const large = pf.evaluatePreflight({{ ...capCheck, availableCash: cash,
+    csvText: "symbol,quantity,average_price,last_price\\nAAPL,2,180,200" }});
+  assert.strictEqual(large.status, "WITHIN_LIMITS");
+  const exact = large.metrics.exact;
+  assert.deepStrictEqual([exact.cashBefore, exact.cashAfter, exact.cashDelta], [before, after, "-$200.00"]);
+  assert.ok(large.checksPassed.some((c) => c.detail === `Remaining cash after trade: ${{after}}.`));
+}}
+const inrFee = pf.evaluatePreflight({{ ...capCheck, currency: "INR", availableCash: "12345678901234567890.5",
+  feeBps: "0.001", csvText: "symbol,quantity,average_price,last_price\\nAAPL,2,180,200" }});
+assert.strictEqual(inrFee.metrics.exact.cashAfter, "₹1,23,45,67,89,01,23,45,67,690.499980");
+assert.strictEqual(inrFee.metrics.exact.equityDelta, "-₹0.000020");
+
 console.log("PREFLIGHT_REGRESSION_OK");
 """
     proc = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603
     assert proc.returncode == 0, f"Node regression failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "PREFLIGHT_REGRESSION_OK" in proc.stdout
+
+
+def test_deploy_check_detects_stale_assets_and_revision(ui_server: tuple[str, Path]) -> None:
+    from tradegate import deploy_check
+    from tradegate.ui import build_info
+
+    base_url, _ = ui_server
+    status, health = _http_request(base_url, "GET", "/healthz")
+    assert status == 200
+    assert health["build"]["version"] == build_info.__version__
+    assert health["build"]["assets"] == build_info.local_asset_hashes()
+
+    report = deploy_check.check_deployment(base_url)
+    assert report["ok"], report["problems"]
+    assert report["deployed"]["revision"] is None
+
+    def stale_fetch(url: str) -> bytes:
+        body = deploy_check._default_fetch(url)
+        return body + b"\n// older build" if url.endswith("/assets/preflight.js") else body
+
+    stale = deploy_check.check_deployment(base_url, expected_revision="a" * 40, fetch=stale_fetch)
+    assert not stale["ok"]
+    assert any(p.startswith("/assets/preflight.js sha256") for p in stale["problems"])
+    assert any(p.startswith("revision None") for p in stale["problems"])
+    assert deploy_check.main(["--url", base_url]) == 0
+
+
+def test_build_revision_accepts_only_full_git_sha(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tradegate.ui import build_info
+
+    monkeypatch.setenv(build_info.REVISION_ENV, "B010DE316F90D405A7F75905B59142E6789CB572")
+    assert build_info.build_revision() == "b010de316f90d405a7f75905b59142e6789cb572"
+    for raw in ("", "b010de3", "not-a-sha" * 5):
+        monkeypatch.setenv(build_info.REVISION_ENV, raw)
+        assert build_info.build_revision() is None
 
 
 def test_ui_api_rejects_non_ascii_lookalike_symbols(ui_server: tuple[str, Path]) -> None:

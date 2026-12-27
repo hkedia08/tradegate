@@ -113,7 +113,7 @@ jobs:
           exit "$status"
       - name: Build the deployment image and smoke-test its loopback server
         run: |
-          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" --iidfile dist/image-id.txt -t tradegate:ci .
+          docker build --build-arg "TRADEGATE_BUILD_REVISION=$GITHUB_SHA" --label "org.opencontainers.image.revision=$GITHUB_SHA" --iidfile dist/image-id.txt -t tradegate:ci .
           docker run -d --network none --name tradegate-check tradegate:ci
           trap 'docker rm -f tradegate-check' EXIT
           docker exec -i tradegate-check python - <<'PY'
@@ -138,6 +138,7 @@ jobs:
           with urlopen(base + "/api/account", timeout=5) as response:
               assert not json.load(response)["authenticated"]
           PY
+          docker exec tradegate-check python -m tradegate.deploy_check --url http://127.0.0.1:8790 --expect-revision "$GITHUB_SHA"
           echo "$GITHUB_SHA" > dist/revision.txt
           (cd dist && sha256sum *.whl | tee SHA256SUMS)
           echo "::notice::Loopback smoke passed: $(cat dist/image-id.txt); wheel: $(cat dist/SHA256SUMS)"

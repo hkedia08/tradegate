@@ -148,6 +148,27 @@
     return (signed && rounded > 0 ? "+" : "") + formatCurrency(normalized, currencyCode, decimals);
   }
 
+  // Formats an exact BigInt amount scaled by 10^100 without passing through Number, so large
+  // balances never collapse distinct before/after values. Uses 2-12 decimals like formatCashAmount.
+  const MONEY_SCALE = 100;
+  function formatExactMoney(value, currencyCode, signed = false) {
+    const negative = value < 0n;
+    const abs = negative ? -value : value;
+    let decimals = 2;
+    while (decimals < 12 && abs % 10n ** BigInt(MONEY_SCALE - decimals) !== 0n) decimals += 2;
+    const divisor = 10n ** BigInt(MONEY_SCALE - decimals);
+    let scaled = abs / divisor;
+    if ((abs % divisor) * 2n >= divisor) scaled += 1n;
+    if (scaled === 0n && abs !== 0n) {
+      return formatCashAmount(Number(`${value}e-${MONEY_SCALE}`), currencyCode, signed);
+    }
+    const digits = scaled.toString().padStart(decimals + 1, "0");
+    const meta = CURRENCIES[currencyCode] || CURRENCIES.USD;
+    const whole = BigInt(digits.slice(0, -decimals)).toLocaleString(meta.locale);
+    const sign = scaled === 0n ? "" : negative ? "-" : signed ? "+" : "";
+    return `${sign}${meta.symbol}${whole}.${digits.slice(-decimals)}`;
+  }
+
   function normHeader(raw) {
     return String(raw ?? "")
       .replace(/^\uFEFF/, "")
@@ -342,9 +363,14 @@
     const headerInfo = mapHeaders(nonEmptyRows[0].cells);
     const { colIndex, format } = headerInfo;
     const headers = nonEmptyRows[0].cells.map(normHeader);
+    const rawHeaders = nonEmptyRows[0].cells.map((cell) => String(cell).trim());
     for (const [field, aliases] of Object.entries(HEADER_ALIASES)) {
-      if (headers.filter((name) => aliases.includes(name)).length > 1) {
-        errors.push(`Ambiguous CSV: more than one column maps to ${field}. Keep only one.`);
+      const matches = rawHeaders.filter((_, idx) => aliases.includes(headers[idx]));
+      if (matches.length > 1) {
+        const names = matches.map((name) => `"${name}"`).join(" and ");
+        errors.push(
+          `Ambiguous CSV: columns ${names} ${matches.length === 2 ? "both" : "all"} map to ${field}. Keep only one, then re-run.`
+        );
       }
     }
 
@@ -374,7 +400,9 @@
     for (let i = 1; i < nonEmptyRows.length; i++) {
       const { line, cells } = nonEmptyRows[i];
       if (cells.length !== headers.length) {
-        errors.push(`Row ${line}: expected ${headers.length} columns, found ${cells.length}. Quote values containing commas.`);
+        errors.push(
+          `Row ${line}: expected ${headers.length} columns (${rawHeaders.join(", ")}), found ${cells.length}. Quote values containing commas, e.g. "1,234.50".`
+        );
         continue;
       }
       const symRes = normalizeEquitySymbol(cells[colIndex.symbol]);
@@ -961,11 +989,9 @@
     // Cash sufficiency for BUY
     if (side === "BUY") {
       if (balanceAfter < 0n) {
-        const shortfall = Math.abs(cashAfter);
-        const totalCost = -cashDelta;
-        const costText = formatCashAmount(totalCost, currency);
-        const cashText = formatCashAmount(cashBefore, currency);
-        const shortfallText = formatCashAmount(shortfall, currency);
+        const costText = formatExactMoney(-cashChange, currency);
+        const cashText = formatExactMoney(balance, currency);
+        const shortfallText = formatExactMoney(-balanceAfter, currency);
         breaches.push({
           code: "INSUFFICIENT_CASH",
           classification: "NEW_BREACH",
@@ -976,7 +1002,7 @@
         checksPassed.push({
           code: "CASH_SUFFICIENT",
           label: "Available Cash (Long-Only)",
-          detail: `Remaining cash after trade: ${formatCashAmount(cashAfter, currency)}.`,
+          detail: `Remaining cash after trade: ${formatExactMoney(balanceAfter, currency)}.`,
         });
       }
     }
@@ -1211,13 +1237,12 @@
 
     if (limMinCash.provided) {
       customLimitCount++;
-      const minCash = limMinCash.value;
       const reserve = units(limMinCash.text) * cashUnit;
       const wasBelow = balance < reserve;
       const isBelowAfter = balanceAfter < reserve;
-      const beforeStr = formatCashAmount(cashBefore, currency);
-      const afterStr = formatCashAmount(cashAfter, currency);
-      const minStr = formatCashAmount(minCash, currency);
+      const beforeStr = formatExactMoney(balance, currency);
+      const afterStr = formatExactMoney(balanceAfter, currency);
+      const minStr = formatExactMoney(reserve, currency);
       if (isBelowAfter) {
         let classification;
         let label;
@@ -1239,7 +1264,7 @@
           label = "Min Cash Reserve (Pre-Existing)";
           reason = `Pre-existing breach: cash remains at ${afterStr}, below your ${minStr} reserve — not caused by this trade.`;
         }
-        if (afterStr === minStr) reason += ` Exact shortfall: ${formatCashAmount(moneyNumber(reserve - balanceAfter), currency)}.`;
+        if (afterStr === minStr) reason += ` Exact shortfall: ${formatExactMoney(reserve - balanceAfter, currency)}.`;
         breaches.push({ code: "MIN_CASH_RESERVE", classification, label, reason });
       } else {
         const curedNote = wasBelow ? ` — cured pre-existing shortfall (${beforeStr} → ${afterStr})` : "";
@@ -1309,6 +1334,21 @@
         symWeightAfterPct,
         topPositionAfter: afterHoldings[0] || null,
         afterHoldings,
+        // Exact display strings from the BigInt ledger; Number fields above are approximate for large amounts.
+        exact: {
+          cashBefore: formatExactMoney(balance, currency),
+          cashAfter: formatExactMoney(balanceAfter, currency),
+          cashDelta: formatExactMoney(cashChange, currency, true),
+          holdingsBefore: formatExactMoney(heldBefore, currency),
+          holdingsAfter: formatExactMoney(heldAfter, currency),
+          holdingsDelta: formatExactMoney(bookChange, currency, true),
+          equityBefore: formatExactMoney(before, currency),
+          equityAfter: formatExactMoney(after, currency),
+          equityDelta: formatExactMoney(after - before, currency, true),
+          symbolBefore: formatExactMoney(values.get(symbol) || 0n, currency),
+          symbolAfter: formatExactMoney(symbolAfter, currency),
+          symbolDelta: formatExactMoney(bookChange, currency, true),
+        },
       },
       csvResult,
     };

@@ -25,6 +25,7 @@ from tradegate.saas.config import is_loopback_host
 from tradegate.saas.http import SaasRouter, SaasService
 
 from .ai import DraftError, GoalDrafter
+from .build_info import build_info
 from .metrics import MetricsCollector
 from .pages import PAGES, render_page
 from .policy import build_mcp_config_payload
@@ -200,6 +201,7 @@ class TradeGateUIServer(ThreadingHTTPServer):
             route: (ctype, _load_static_bytes(fname)) for route, (fname, ctype) in _STATIC_ASSETS.items()
         }
         self.static_assets.update(_crawler_assets(base_url))
+        self.build_info = build_info(self.static_assets)
         super().__init__(server_address, TradeGateUIHandler)
 
     def close_resources(self) -> None:
@@ -325,6 +327,7 @@ class TradeGateUIHandler(BaseHTTPRequestHandler):
         return {
             **self.server.provider.health_info(),
             **self.server.metrics.health_summary(),
+            "build": self.server.build_info,
         }
 
     def do_HEAD(self) -> None:
