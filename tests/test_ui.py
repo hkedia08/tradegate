@@ -1091,6 +1091,22 @@ def test_offline_preflight_export_is_self_contained(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         offline_export.build_offline_html("b6587862")
     assert cli_main(["export-preflight", "-o", str(tmp_path / "bad.html"), "--revision", "nope"]) == 2
+    assert not (tmp_path / "bad.html").exists()
+
+
+def test_offline_preflight_export_never_overwrites_or_writes_non_html(tmp_path: Path) -> None:
+    from tradegate.cli import main as cli_main
+
+    sentinel = b"symbol,quantity\r\nAAPL,2\r\n\x00keep"
+    for name in ("holdings.csv", "policy.yaml", "existing.html"):
+        target = tmp_path / name
+        target.write_bytes(sentinel)
+        assert cli_main(["export-preflight", "-o", str(target)]) == 2
+        assert target.read_bytes() == sentinel
+    assert cli_main(["export-preflight", "-o", str(tmp_path / "new.txt")]) == 2
+    assert not (tmp_path / "new.txt").exists()
+    assert cli_main(["export-preflight", "-o", str(tmp_path / "fresh.HTML")]) == 0
+    assert (tmp_path / "fresh.HTML").read_bytes().startswith(b"<!DOCTYPE html>")
 
 
 @pytest.fixture

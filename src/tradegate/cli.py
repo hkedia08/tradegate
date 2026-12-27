@@ -176,15 +176,27 @@ def _cmd_ui(args: argparse.Namespace) -> int:
 def _cmd_export_preflight(args: argparse.Namespace) -> int:
     from tradegate.ui.offline_export import build_offline_html
 
+    out = Path(args.output)
+    if out.suffix.lower() not in {".html", ".htm"}:
+        print(f"Refusing to write {out}: the output must be a new .html file.", file=sys.stderr)
+        return 2
     revision = args.revision.strip().lower() if args.revision else None
     try:
         page = build_offline_html(revision)
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    out = Path(args.output)
     payload = page.encode("utf-8")
-    out.write_bytes(payload)
+    try:
+        # Exclusive create: never truncate an existing file.
+        with out.open("xb") as fh:
+            fh.write(payload)
+    except FileExistsError:
+        print(f"Refusing to overwrite existing {out}. Choose a new file name.", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"Could not write {out}: {exc.strerror or type(exc).__name__}", file=sys.stderr)
+        return 2
     print(f"Wrote {out} ({len(payload)} bytes)")
     print(f"sha256 {hashlib.sha256(payload).hexdigest()}")
     return 0
@@ -344,7 +356,9 @@ def build_parser() -> argparse.ArgumentParser:
         "export-preflight",
         help="Write the read-only Order Preflight as one offline HTML file (no server or network needed).",
     )
-    p_export.add_argument("--output", "-o", required=True, help="Path of the .html file to write.")
+    p_export.add_argument(
+        "--output", "-o", required=True, help="Path of a new .html file to write (never overwritten)."
+    )
     p_export.add_argument(
         "--revision",
         help="Full git commit SHA of this source to record in the file's stamp (optional).",
