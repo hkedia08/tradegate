@@ -8,10 +8,11 @@
 
 AI trading agents are built on probabilistic models, while financial order execution has to be deterministic. Prompt-level instructions ("never spend more than 20%", "don't buy twice") fail under hallucination, context drift, network retry loops, or indirect prompt injection from external market text.
 
-**TradeGate** sits *outside* the model as a deterministic pre-trade execution firewall. Every order intent—whether it comes from a tool call by an MCP client, a Python loop, or the interactive Web UI—must pass through one fail-closed risk engine before reaching a broker adapter.
+**TradeGate** sits *outside* the model as a deterministic pre-trade execution firewall. Orders from the built-in stdio MCP server, Python gateway and Web UI Paper Sandbox go through the risk engine before reaching a paper adapter. Browser Preflight is informational, and Team Workspace approval records are separate from the execution path. See the [README](../README.md#published-package-source-and-hosted-app) for released and hosted availability.
 
 ### Hard Boundaries & Non-Goals
-- **Paper & Sandbox Only:** Both included broker adapters (`LocalPaperBroker` and `AlpacaPaperBroker`) refuse `TradingMode.LIVE` and non-paper URLs unconditionally. TradeGate does not route live capital.
+- **Paper & Sandbox Only:** Both included broker adapters reject `TradingMode.LIVE`. `LocalPaperBroker` uses SQLite and `AlpacaPaperBroker` accepts only the Alpaca Paper endpoint. TradeGate does not route live capital.
+- **Separate Stdio Proxy:** The optional `tradegate proxy` checks recognized upstream order calls against a shadow portfolio. Unrecognized tools pass through; a broker profile does not enforce the upstream account mode. Use it only with an independently verified paper/sandbox server.
 - **Execution Safety, Not Alpha:** There are no trading strategies, signals, or return models inside TradeGate.
 - **Single-Host Durability:** Single-writer exclusion uses OS advisory/byte-range locks on local disk; distributed multi-host consensus is intentionally out of scope for V1.
 
@@ -253,7 +254,7 @@ Every decision, dry-run check, fill, policy update, and kill-switch transition a
 ```
 
 - Lines are written under an OS lock, flushed, and `os.fsync()`'d before returning to the caller.
-- On startup, `DefaultRiskEngine` replays and verifies the full chain from genesis (`"0" * 64`). Any single-byte edit, deleted line, reordered entry, or truncated tail latches the engine fatal and blocks all orders.
+- Startup verification checks the hash chain from genesis (`"0" * 64`). A malformed record, changed hashed content or a broken sequence/link blocks orders. Removing complete trailing records can leave a valid chain; detecting that requires comparison with a trusted earlier record count or head hash.
 - Anyone can independently verify a downloaded log using `tradegate verify-audit tradegate-audit.jsonl`.
 
 ---
@@ -266,7 +267,7 @@ Merge [this agent profile example](agent-policy.example.yaml) into an operator-o
 
 The session is the lifetime of the engine state ledger, not the process or calendar day. A restart does not reset usage; using an agent with a different account currency after its first debit is blocked. Only a risk-approved submission reservation debits; dry runs and duplicate retries do not. This is reserved notional, not realized turnover: closed, rejected, and ambiguous broker submissions keep the debit, and only a proven internal pre-send withdrawal refunds it. Agent order IDs outlive general order-record pruning. Named-agent submissions use broker marks, not caller-provided price overrides. The existing operator-side `approve_hitl` method authorizes only the matching proposal and exposure; authorization is not durable across restart and is not exposed as an MCP tool. `get_agent_status` is read-only and shows remaining budget, role permissions, and recent decision summaries.
 
-Agent IDs are role selectors, not authenticated user identities. Bind an agent-specific MCP server to its profile with `TRADEGATE_AGENT_ID` and restrict access to the underlying paper broker, policy/state files, and operator tools. Independent processes cannot share a state directory as simultaneous writers. Browser profile simulations do not change this policy or populate the Python ledger.
+Agent IDs are role selectors, not authenticated user identities. Bind an agent-specific MCP process to its profile with `TRADEGATE_AGENT_ID` and restrict access to the underlying paper broker, policy/state files, and server-wide controls such as `release_kill_switch`. Binding an agent does not remove those controls from the MCP tool list. Independent processes cannot share a state directory as simultaneous writers. Browser profile simulations do not change this policy or populate the Python ledger.
 
 ### Optional team workspaces (`saas/`)
 
@@ -287,7 +288,7 @@ When it is enabled:
   - Approval re-evaluates the proposal against the current budget inside the same database transaction, guarded by a workspace row lock and a status-checked update.
   - `tests/test_saas_concurrency.py` runs these races on SQLite and, when a disposable Postgres URL is supplied, on Postgres (CI uses a `postgres:16` service).
 - **Idempotency.** Submissions are idempotent per workspace through a client idempotency key. Used budget is computed as the sum of approved notional in the current budget epoch, so there is no counter to double-debit. Exports read one consistent snapshot, including the account, proposals, budgets and audit head.
-- **Audit.** Each workspace has its own `prev_hash` → `hash` SHA-256 chain over canonical JSON. All members can verify it in-app. When eligible, account export includes the workspace ID, actor ID and previous hash needed to recompute each event in ascending `seq` order.
+- **Audit.** Each workspace has its own `prev_hash` → `hash` SHA-256 chain over canonical JSON. All members can verify it in-app. When eligible, account export includes the workspace ID, actor ID and previous hash needed to recompute each event in ascending `seq` order. This is separate from the paper engine's `audit.jsonl` and CLI verifier.
 - **Deletion.** Deletion locks workspaces in stable order before classifying ownership. Invitation acceptance locks the workspace before the invitation and rechecks validity. A solo workspace is deleted along with the account. The account cannot be deleted while it is the sole owner of a shared workspace. Shared histories keep the actor slot and show "Deleted account".
 - **Not connected to execution.** Approved records are never connected to `TradeGateway` or any broker adapter.
 
@@ -321,7 +322,7 @@ The Web UI (`tradegate ui`) runs on Python's stdlib `ThreadingHTTPServer` with z
    - Request bodies larger than `64 KiB` drain cleanly and return `HTTP 413` with `Connection: close`.
 3. **Live Policy Reload Invariant (`SandboxSession.update_policy`):**
    - Validates the new `RiskConfig` *before* touching the running engine.
-   - Releases `DefaultRiskEngine`'s OS lock, reloads a new `DefaultRiskEngine` against the **same** SQLite positions, `risk_state.json`, `kill_switch.json`, and `audit.jsonl`, and appends a signed `policy_updated` record. A latched kill switch can never be bypassed by editing rules.
+   - Releases `DefaultRiskEngine`'s OS lock, reloads a new `DefaultRiskEngine` against the **same** SQLite positions, `risk_state.json`, `kill_switch.json`, and `audit.jsonl`, and appends a hash-chained `policy_updated` record. Editing rules does not clear a latched kill switch.
 4. **Decorator Scenario Registry (`ui/scenarios.py`):**
    - All 8 live attack scenarios self-register via `@register_scenario("<id>")` and run genuinely through `TradeGateway` / `DefaultRiskEngine` — zero mocked responses.
 5. **Defense-in-Depth Headers (`ui/server.py`):**
@@ -356,13 +357,15 @@ The Web UI (`tradegate ui`) runs on Python's stdlib `ThreadingHTTPServer` with z
 ruff check src tests
 ruff format --check src tests
 
-# Full test suite (unit, property-based Hypothesis, CLI, MCP, HTTP UI, team workspaces with a local fake OIDC provider;
-# the browser test runs when Playwright + Chromium are installed)
+# Unit, property, CLI, MCP, UI and SQLite workspace tests
+python -m pip install -e ".[dev]"
 pytest -v
 
 # Reproducible CLI benchmark
 tradegate demo
 
-# Local / hosted interactive desk
-tradegate ui --multi-session
+# Local interactive desk (loopback by default)
+tradegate ui
 ```
+
+The browser tests require Playwright and Chromium. PostgreSQL race tests require a **disposable** database; they drop TradeGate tables during setup and teardown. [CI](../.github/workflows/ci.yml) also exercises the installed wheel and an isolated container.
