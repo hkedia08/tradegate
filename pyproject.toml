@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tradegate-firewall"
-version = "0.3.0"
-description = "In-browser order risk preflight + multi-agent governance (policy.yaml roles, exact Decimal session budgets, HITL alerts, opt-in AI drafting) & 1-line MCP safety firewall with SHA-256 audit log"
+version = "0.4.0"
+description = "Read-only holdings CSV checks in the browser, plus a separate paper trading gateway with per-agent budgets for Python and local MCP clients."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"

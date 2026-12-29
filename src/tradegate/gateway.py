@@ -10,7 +10,7 @@ from decimal import Decimal
 from typing import Any
 
 from tradegate.alerts import WebhookAlertNotifier
-from tradegate.brokers.errors import OrderRejectedError
+from tradegate.brokers.errors import DuplicateOrderError, OrderRejectedError
 from tradegate.core.clock import utc_now
 from tradegate.core.models import (
     AccountSnapshot,
@@ -24,7 +24,7 @@ from tradegate.core.models import (
 from tradegate.core.protocols import BrokerAdapter
 from tradegate.core.quantity import Quantity, as_quantity, quantity_json
 from tradegate.risk.audit import verify_audit_log, verify_records
-from tradegate.risk.engine import TERMINAL_STATUSES, DefaultRiskEngine
+from tradegate.risk.engine import TERMINAL_STATUSES, DefaultRiskEngine, original_order_summary
 
 
 def _decimal_str(value: Decimal | None) -> str | None:
@@ -265,6 +265,7 @@ class TradeGateway:
                     "reasons": list(decision.reasons),
                     "warnings": list(decision.warnings),
                     "audit_hash": decision.audit_hash,
+                    **self.engine.retry_assessment(account.account_id, order, decision.reasons),
                 }
 
             effective_qty = decision.adjusted_quantity if decision.adjusted_quantity is not None else order.quantity
@@ -272,7 +273,11 @@ class TradeGateway:
             try:
                 result = self.broker.submit(exec_order)
             except OrderRejectedError as exc:
-                self.engine.on_order_closed(order.client_order_id, OrderStatus.REJECTED)
+                # A broker-side duplicate says nothing about whether the earlier submission filled.
+                broker_duplicate = isinstance(exc, DuplicateOrderError)
+                self.engine.on_order_closed(
+                    order.client_order_id, OrderStatus.REJECTED, outcome_confirmed=not broker_duplicate
+                )
                 return {
                     "approved": True,
                     "submitted": False,
@@ -287,6 +292,17 @@ class TradeGateway:
                     "reasons": [*decision.reasons, f"broker rejected: {exc}"],
                     "warnings": list(decision.warnings),
                     "audit_hash": self.engine.audit.last_hash,
+                    "retry_blocked": broker_duplicate,
+                    "original_order": (
+                        original_order_summary(
+                            order.client_order_id,
+                            "UNKNOWN",
+                            "The broker reports this client_order_id was already submitted; TradeGate holds no "
+                            "reconciled record of that earlier submission.",
+                        )
+                        if broker_duplicate
+                        else None
+                    ),
                 }
             except Exception as exc:
                 if order.side is Side.SELL:
@@ -316,6 +332,8 @@ class TradeGateway:
                     ],
                     "warnings": list(decision.warnings),
                     "audit_hash": str(rec["hash"]),
+                    "retry_blocked": False,
+                    "original_order": None,
                 }
 
             fill_payload: dict[str, Any] | None = None
@@ -347,6 +365,8 @@ class TradeGateway:
                 "reasons": list(decision.reasons),
                 "warnings": list(decision.warnings),
                 "audit_hash": self.engine.audit.last_hash,
+                "retry_blocked": False,
+                "original_order": None,
             }
 
     def get_agent_status(self, agent_id: str) -> dict[str, Any]:

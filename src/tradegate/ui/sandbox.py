@@ -341,6 +341,8 @@ class SandboxSession:
                 "fill": res.get("fill"),
                 "audit_hash": res["audit_hash"],
                 "latency_ms": latency_ms,
+                "retry_blocked": res.get("retry_blocked", False),
+                "original_order": res.get("original_order"),
                 "state": self.get_state(),
             }
 

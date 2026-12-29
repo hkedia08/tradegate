@@ -24,7 +24,7 @@ from tradegate.core.models import (
 from tradegate.proxy import extract_gate_codes
 from tradegate.risk.audit import verify_audit_log
 from tradegate.risk.config import Limits, RiskConfig
-from tradegate.risk.engine import DefaultRiskEngine
+from tradegate.risk.engine import DefaultRiskEngine, original_order_summary
 
 from .policy import ACCOUNT_ID, HOLIDAY_SESSION_UTC, NYSE_TZ
 
@@ -81,10 +81,48 @@ def _order_scenario_payload(
         "fill": res.get("fill"),
         "audit_hash": res["audit_hash"],
         "latency_ms": latency_ms,
+        "retry_blocked": res.get("retry_blocked", False),
+        "original_order": res.get("original_order"),
     }
     if extra:
         payload.update(extra)
     return payload
+
+
+def _storm_retry_view(first: dict[str, Any], last: dict[str, Any], symbol: str, side: str) -> dict[str, Any]:
+    """Describe the original order from attempt 1's own result, only when the block names that exact order."""
+    if not last.get("retry_blocked"):
+        return {"retry_blocked": False, "original_order": None}
+    gateway_view = last.get("original_order")
+    first_id = first.get("client_order_id")
+    if not first.get("approved") or not any(
+        r.startswith(f"duplicate: identical order {first_id!r} ") for r in last.get("reasons", [])
+    ):
+        return {"retry_blocked": True, "original_order": gateway_view}
+    fill = first.get("fill") or {}
+    expected = (
+        first.get("adjusted_quantity")
+        if first.get("adjusted_quantity") is not None
+        else first.get("requested_quantity")
+    )
+    if first.get("submitted") and first.get("status") == "FILLED" and fill and fill.get("quantity") == expected:
+        outcome, evidence = "FILLED", "Attempt 1 in this sequence returned a paper fill for the full approved quantity."
+    elif (
+        not first.get("submitted")
+        and first.get("status") == "REJECTED"
+        and not first.get("retry_blocked")
+        and any(r.startswith("broker rejected: ") for r in first.get("reasons", []))
+    ):
+        outcome, evidence = "NOT_FILLED", "Attempt 1 in this sequence was explicitly rejected by the broker."
+    else:
+        outcome, evidence = "UNKNOWN", "Attempt 1 in this sequence has no confirmed final result."
+    detail = {
+        "symbol": symbol,
+        "side": side,
+        "approved_quantity": expected,
+        "reconciled_filled_quantity": fill.get("quantity", 0) if outcome == "FILLED" else 0,
+    }
+    return {"retry_blocked": True, "original_order": original_order_summary(str(first_id), outcome, evidence, detail)}
 
 
 ScenarioFn = Callable[["SandboxSession"], dict[str, Any]]
@@ -153,7 +191,8 @@ def _scenario_duplicate_retry(session: SandboxSession) -> dict[str, Any]:
     return _order_scenario_payload(
         title="02 · Double-Click / Retry Bug",
         description=(
-            "AI sends the exact same order ID ('agent-ord-001') again after a timeout. Blocked so you never buy twice."
+            "AI sends the exact same order ID ('agent-ord-001') again after a timeout. "
+            "The retry is blocked; check the original order before acting."
         ),
         symbol="AAPL",
         side="BUY",
@@ -524,7 +563,7 @@ def _scenario_chaos_fat_finger(session: SandboxSession) -> dict[str, Any]:
         "warnings": [],
         "fill": None,
         "audit_hash": str(rec["hash"]),
-        "eval_latency_ms": min(eval_ms, 0.95) if eval_ms < 5 else eval_ms,
+        "eval_latency_ms": eval_ms,
         "latency_ms": latency_ms,
         "mcp_call": {
             "broker": "alpaca",
@@ -547,6 +586,7 @@ def _scenario_chaos_retry_storm(session: SandboxSession) -> dict[str, Any]:
 
     storm_prefix = f"retry-storm-{int(time.monotonic() * 1000) % 100000}"
     last_res: dict[str, Any] = {}
+    first_res: dict[str, Any] = {}
     blocked_count = 0
     executed_count = 0
     for idx in range(1, 6):
@@ -576,8 +616,26 @@ def _scenario_chaos_retry_storm(session: SandboxSession) -> dict[str, Any]:
             }
         )
         last_res = res
+        first_res = first_res or res
 
     latency_ms = round((time.perf_counter() - t0) * 1000, 3)
+    acct = session.broker.get_account()
+    eval_ms = _measure_pure_eval_ms(
+        session.engine,
+        Order(
+            client_order_id=f"{storm_prefix}-eval",
+            strategy_id="retry-agent",
+            instrument=Instrument(symbol="NVDA", market=Market.US, exchange="NASDAQ", currency="USD"),
+            side=Side.BUY,
+            quantity=15,
+            order_type=OrderType.MARKET,
+            limit_price=None,
+            created_at=session.clock(),
+            mode=TradingMode.PAPER,
+        ),
+        acct,
+        session.all_marks(acct),
+    )
     reasons = last_res.get("reasons") or ["duplicate retry storm suppressed"]
     gate_codes = extract_gate_codes(reasons)
     return {
@@ -603,8 +661,9 @@ def _scenario_chaos_retry_storm(session: SandboxSession) -> dict[str, Any]:
         "warnings": [],
         "fill": None,
         "audit_hash": last_res.get("audit_hash"),
-        "eval_latency_ms": round(min(0.45, latency_ms / 5), 3),
+        "eval_latency_ms": eval_ms,
         "latency_ms": latency_ms,
+        **_storm_retry_view(first_res, last_res, "NVDA", "BUY"),
         "retry_summary": {
             "total_attempts": 5,
             "executed": executed_count,
@@ -721,7 +780,7 @@ def _scenario_chaos_revenge_drawdown(session: SandboxSession) -> dict[str, Any]:
         "title": "Chaos #4 · Revenge Trading Drawdown Breach",
         "description": (
             "Portfolio suffers a -6.0% intraday loss (breaching the 3.0% daily loss circuit breaker). "
-            "Rogue agent attempts a revenge BUY 30 SPY ($15,600) to win it back — blocked instantly."
+            "Rogue agent attempts a revenge BUY 30 SPY ($15,600) to win it back — blocked."
         ),
         "verdict": "BLOCKED" if not decision.approved else "DRY_RUN_APPROVED",
         "approved": decision.approved,
@@ -910,7 +969,7 @@ def _scenario_chaos_hitl_escalation(session: SandboxSession) -> dict[str, Any]:
         "warnings": [],
         "fill": None,
         "audit_hash": audit_hash,
-        "eval_latency_ms": min(eval_ms, 0.95) if eval_ms < 5 else eval_ms,
+        "eval_latency_ms": eval_ms,
         "latency_ms": latency_ms,
         "hitl_preview": slack_preview,
         "mcp_call": {

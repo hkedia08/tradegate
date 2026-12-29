@@ -2631,6 +2631,37 @@ dialog::backdrop {
   display: none;
 }
 
+.pf-try {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-top: 4px;
+}
+
+.pf-try-btn {
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--accent);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.pf-try-btn:hover:not(:disabled) { background: var(--surface-subtle); }
+
+.pf-try-btn:focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 2px;
+}
+
+.pf-try-note {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
 @media (max-width: 1020px) {
   .pf-grid { grid-template-columns: 1fr; }
 }
@@ -2676,7 +2707,18 @@ dialog::backdrop {
   .pf-form-card .field select,
   .pf-form-card .segmented { height: 42px; font-size: 13.5px; }
   .pf-details-summary { min-height: 44px; padding: 9px 12px; }
-  .pf-submit-bar { padding: 10px 12px; }
+  .pf-submit-bar {
+    padding: 10px 12px;
+    /* Keep the primary action reachable on phones while the form is on screen. */
+    position: sticky;
+    bottom: 0;
+    z-index: 4;
+    box-shadow: 0 -8px 18px rgba(0, 0, 0, 0.18);
+    /* Opaque layers so fields scrolling beneath stay hidden behind the bar. */
+    background: linear-gradient(var(--surface-subtle), var(--surface-subtle)), var(--bg-canvas);
+  }
+  .preflight-view { overflow-x: clip; overflow-y: visible; scroll-padding-bottom: 76px; }
+  html { scroll-padding-bottom: 76px; }
   .pf-primary-btn { min-height: 46px; font-size: 14.5px; }
   .pf-output-card .card-hdr { flex-wrap: wrap; }
   .pf-output-card .card-meta { white-space: normal; }
@@ -2832,6 +2874,8 @@ dialog::backdrop {
 }
 
 @media (max-width: 680px) {
+  /* The document scrolls on phones; a non-scrolling shell lets the sticky preflight action work. */
+  .shell { overflow-x: clip; overflow-y: visible; }
   .topbar:has(.ks-island:not([hidden])) {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: "brand" "center" "right";

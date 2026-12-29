@@ -8,7 +8,7 @@
 
 AI trading agents are built on probabilistic models, while financial order execution has to be deterministic. Prompt-level instructions ("never spend more than 20%", "don't buy twice") fail under hallucination, context drift, network retry loops, or indirect prompt injection from external market text.
 
-**TradeGate** sits *outside* the model as a deterministic pre-trade execution firewall. Orders from the built-in stdio MCP server, Python gateway and Web UI Paper Sandbox go through the risk engine before reaching a paper adapter. Browser Preflight is informational, and Team Workspace approval records are separate from the execution path. See the [README](../README.md#published-package-source-and-hosted-app) for released and hosted availability.
+The primary hosted workflow, **Order Preflight**, checks a real holdings CSV and a proposed trade in the browser. It neither submits orders nor enforces broker limits. Team Workspace approvals are records only. The diagram below covers the separate paper execution path used by the Python gateway, built-in stdio MCP server and Paper Sandbox. See the [README](../README.md#published-package-source-and-hosted-app) for release and hosting differences.
 
 ### Hard Boundaries & Non-Goals
 - **Paper & Sandbox Only:** Both included broker adapters reject `TradingMode.LIVE`. `LocalPaperBroker` uses SQLite and `AlpacaPaperBroker` accepts only the Alpaca Paper endpoint. TradeGate does not route live capital.
@@ -24,7 +24,7 @@ AI trading agents are built on probabilistic models, while financial order execu
 flowchart LR
     subgraph Clients["1. Entry Surfaces"]
         MCP["AI Agent / MCP Client<br/>(e.g., Claude Desktop or Cursor)<br/>mcp_server.py"]
-        WEB["Web Browser<br/>ui/static/{index.html,styles.css,app.js}"]
+        WEB["Paper Sandbox<br/>ui/static/{index.html,styles.css,app.js}"]
         CLI["CLI & Local Demo<br/>cli.py / demo.py"]
     end
 
@@ -32,7 +32,7 @@ flowchart LR
         UISRV["TradeGateUIServer<br/>ui/server.py<br/>(CSP, 64KB cap, HEAD/GET/POST)"]
         PROV["SessionProvider Strategy<br/>SingleSessionProvider | SessionManager"]
         SESS["SandboxSession + Scenarios<br/>ui/sandbox.py · ui/scenarios.py · ui/policy.py"]
-        GW["TradeGateway<br/>gateway.py<br/>(RLock + Idempotent Flow)"]
+        GW["TradeGateway<br/>gateway.py<br/>(RLock + reservations)"]
     end
 
     subgraph Core["3. Deterministic Risk Core"]
@@ -94,7 +94,7 @@ src/tradegate/
 │   ├── market_hours.py      # Timezone-aware NYSE/NSE session hours, holidays & fee estimation
 │   ├── state.py             # AccountState, OrderRecord, durable RiskStateStore
 │   ├── kill_switch.py       # Persistent latching KillSwitch (JSON state + flag file)
-│   ├── audit.py             # Append-only SHA-256 hash-chained audit.jsonl + chain verifier
+│   ├── audit.py             # SHA-256 hash-chained audit.jsonl + chain verifier
 │   ├── _io.py               # Cross-platform OS ProcessLock (msvcrt / fcntl) + canonical JSON
 │   └── engine.py            # DefaultRiskEngine: transactions, binary-search downsize, reconciliation
 │
@@ -104,7 +104,8 @@ src/tradegate/
 │   └── alpaca_paper.py      # Strict HTTPS allowlist (`https://paper-api.alpaca.markets` only)
 │
 ├── gateway.py               # TradeGateway: coordinates RiskEngine + BrokerAdapter under RLock
-├── mcp_server.py            # 6-tool stdio MCP server (MCPServer / FastMCP)
+├── mcp_server.py            # 7-tool local stdio MCP server (MCPServer / FastMCP)
+├── proxy.py                 # Separate stdio proxy for recognized upstream order calls
 ├── demo.py                  # Reproducible 8-scenario local CLI benchmark with real latency stats
 ├── cli.py                   # `tradegate` CLI (`verify-audit`, `demo`, `mcp`, `ui`, `saas`)
 ├── py.typed                 # PEP 561 typed package marker
@@ -117,9 +118,9 @@ src/tradegate/
 │   ├── store.py             # Authorization-enforcing domain store: sessions, workspaces, roles, audit chain
 │   └── http.py              # /auth/* and /api/saas/* routes, cookies, Origin + CSRF checks
 │
-└── ui/                      # Zero-external-dependency interactive Web UI (`tradegate ui`)
+└── ui/                      # Browser preflight and separate paper simulation (`tradegate ui`)
     ├── policy.py            # Frozen Pydantic HTTP schemas: PolicySettings, OrderRequest, KillSwitchRequest
-    ├── scenarios.py         # @register_scenario registry for all 8 live attack/failure triggers
+    ├── scenarios.py         # Paper Sandbox scenarios (8 standard, 6 Chaos)
     ├── sandbox.py           # SandboxSession + SessionProvider strategy (SingleSessionProvider, SessionManager)
     ├── metrics.py           # Zero-PII, thread-safe in-memory usage counters (GET/HEAD /api/metrics)
     ├── server.py            # ThreadingHTTPServer, declarative routes, CSP, HEAD /healthz & /api/metrics, SIGTERM cleanup
@@ -139,7 +140,7 @@ src/tradegate/
 
 ## 4. Order Execution & Reconciliation Flow
 
-Every guarded order follows a strict two-phase sequence so a crash or ambiguous broker error never loses track of reserved cash or allows double fills:
+`submit_guarded_order` reserves the approved quantity before calling the paper adapter. A reservation is not a fill. If the acknowledgement is lost, the order may or may not have reached the adapter; reconcile it against the paper order history before acting.
 
 ```mermaid
 sequenceDiagram
@@ -156,15 +157,14 @@ sequenceDiagram
 
     Eng->>Eng: Verify health, OS lock, KillSwitch
     Eng->>Eng: Run 17 Gate Rules (fail-closed)
-    alt Any Gate Fails
+    opt Gates pass
+        Eng->>Eng: Check sizing, downsize if allowed, then check agent and review limits
+    end
+    alt Submission blocked
         Eng->>Disk: Append SHA-256 decision(approved=false) + fsync
         Eng-->>GW: RiskDecision(approved=False, reasons)
-        GW-->>Agent: BLOCKED ($0 executed)
-    else All Gates Pass
-        Eng->>Eng: Run 8 Monotone Sizing Rules
-        opt Oversized & allow_downsize=True
-            Eng->>Eng: Binary-search max legal share count
-        end
+        GW-->>Agent: This attempt blocked before submission
+    else Submission approved
         Eng->>Disk: Commit reservation + SHA-256 decision(approved=true) + fsync
         Eng-->>GW: RiskDecision(approved=True, adjusted_qty)
         GW->>Broker: submit(exec_order)
@@ -172,18 +172,25 @@ sequenceDiagram
             Broker-->>GW: BrokerOrderResult(FILLED, fill)
             GW->>Eng: on_fill(fill)
             Eng->>Disk: Reconcile qty/side/symbol + append fill to audit.jsonl
-            GW-->>Agent: APPROVED_AND_FILLED / DOWNSIZED_AND_FILLED
+            GW-->>Agent: FILLED with reconciled quantity
+        else Accepted without a fill
+            Broker-->>GW: SUBMITTED, no fill yet
+            GW-->>Agent: Order remains open
         else Broker Rejects
             Broker-->>GW: OrderRejectedError
             GW->>Eng: on_order_closed(REJECTED)
             GW-->>Agent: REJECTED (reservation released)
         else Ambiguous Network Exception
-            GW->>Eng: revoke_sell_credit + audit(broker_submission_ambiguous)
+            GW->>Eng: Revoke pending sell credit if applicable, audit ambiguity
             Note over GW,Eng: Reservation stays OPEN until reconciled
-            GW-->>Agent: UNKNOWN (safe fail-closed)
+            GW-->>Agent: UNKNOWN (outcome not confirmed)
         end
     end
 ```
+
+### Retry evidence (unreleased)
+
+`DefaultRiskEngine.retry_assessment` separates a duplicate block from the [original outcome](../README.md#reading-a-blocked-retry-unreleased). A retained record must match the account, `client_order_id`, market, symbol and side. A fingerprint match under a different ID, a broker duplicate error or an upstream tool error alone cannot establish a fill or rejection. The sandbox retry-storm scenario can use attempt 1's own result only when the block identifies that attempt.
 
 ---
 
@@ -199,7 +206,7 @@ Rules are intentionally split into two mathematical classes:
    - `rule_restricted` (blocked & allowed symbol lists; reducing sells permitted by default)
    - `rule_market_hours` (exchange timezone, session open/close, holiday calendar coverage)
    - `rule_order_age` (order freshness & account snapshot freshness, default `300s`)
-   - `rule_duplicate` (durable `client_order_id` uniqueness + parameter fingerprint window)
+   - `rule_duplicate` (retained order IDs, agent ledger IDs and a configurable fingerprint window)
    - `rule_price` (positive ref price, FX rate, limit price collar e.g. `±5%`)
    - `rule_account` (positive equity, no negative cash / margin)
    - `rule_order_count` (daily order cap per market)
@@ -237,7 +244,7 @@ stateDiagram-v2
 
     Latched --> Latched: Process restart (persisted on disk)
     Latched --> Latched: Deleting KILL flag file (stays latched!)
-    Latched --> Latched: Live Policy edit (stays latched!)
+    Latched --> Latched: Sandbox policy edit
     Latched --> Disarmed: Explicit operator reset(reason >= 5 chars, actor) -> audited in audit.jsonl
 ```
 
@@ -258,7 +265,7 @@ Every decision, dry-run check, fill, policy update, and kill-switch transition a
 ```
 
 - Lines are written under an OS lock, flushed, and `os.fsync()`'d before returning to the caller.
-- Startup verification checks the hash chain from genesis (`"0" * 64`). A malformed record, changed hashed content or a broken sequence/link blocks orders. Removing complete trailing records can leave a valid chain; detecting that requires comparison with a trusted earlier record count or head hash.
+- By default, startup verifies the chain from genesis (`"0" * 64`) and blocks orders on verification failure. Hashes make edits detectable, not impossible. A valid prefix can still verify after truncation; keep a trusted count or head hash separately.
 - Anyone can independently verify a downloaded log using `tradegate verify-audit tradegate-audit.jsonl`.
 
 ---
@@ -269,7 +276,9 @@ Every decision, dry-run check, fill, policy update, and kill-switch transition a
 
 Merge [this agent profile example](agent-policy.example.yaml) into an operator-owned `policy.yaml` and load it with the existing risk config option. With no profiles, existing calls work unchanged. With profiles, pass a configured `agent_id` to `TradeGateway` or MCP; an omitted or unknown ID fails closed. Profiles restrict sides and unqualified or `MARKET:SYMBOL` names (a block wins), and apply order and cumulative caps to the risk-approved quantity and its conservative notional in account currency. Global limits still run; neither an agent role nor a human approval can override them.
 
-The session is the lifetime of the engine state ledger, not the process or calendar day. A restart does not reset usage; using an agent with a different account currency after its first debit is blocked. Only a risk-approved submission reservation debits; dry runs and duplicate retries do not. This is reserved notional, not realized turnover: closed, rejected, and ambiguous broker submissions keep the debit, and only a proven internal pre-send withdrawal refunds it. Agent order IDs outlive general order-record pruning. Named-agent submissions use broker marks, not caller-provided price overrides. The existing operator-side `approve_hitl` method authorizes only the matching proposal and exposure; authorization is not durable across restart and is not exposed as an MCP tool. `get_agent_status` is read-only and shows remaining budget, role permissions, and recent decision summaries.
+The session lasts as long as the engine state ledger. A restart or new calendar day does not reset usage. After the first debit, changing account currency is blocked. Reservations count against the agent budget; dry runs and duplicates blocked before reservation do not. Closed, rejected and unconfirmed submissions keep the debit, including duplicates rejected by the broker. Only a proven internal pre-send withdrawal refunds it. Agent order IDs outlive general order-record pruning.
+
+Named-agent submissions use broker marks, not caller-provided price overrides. The operator-side `approve_hitl` method authorizes only the matching proposal and exposure; authorization is not durable across restart and is not exposed as an MCP tool. `get_agent_status` is read-only and shows remaining budget, role permissions, and recent decision summaries.
 
 Agent IDs are role selectors, not authenticated user identities. Bind an agent-specific MCP process to its profile with `TRADEGATE_AGENT_ID` and restrict access to the underlying paper broker, policy/state files, and server-wide controls such as `release_kill_switch`. Binding an agent does not remove those controls from the MCP tool list. Independent processes cannot share a state directory as simultaneous writers. Browser profile simulations do not change this policy or populate the Python ledger.
 
@@ -324,11 +333,11 @@ The Web UI (`tradegate ui`) runs on Python's stdlib `ThreadingHTTPServer` with z
 2. **Strict Boundary Validation (`ui/policy.py`):**
    - Every JSON POST body passes through frozen Pydantic v2 models (`OrderRequest`, `PolicySettings`, `KillSwitchRequest`) with `extra="forbid"`, rejecting booleans-as-numbers, out-of-range bounds, inconsistent caps (`max_position_weight_pct > max_gross_exposure_pct`), and unknown fields with `HTTP 400`.
    - Request bodies larger than `64 KiB` drain cleanly and return `HTTP 413` with `Connection: close`.
-3. **Live Policy Reload Invariant (`SandboxSession.update_policy`):**
+3. **Sandbox policy reload (`SandboxSession.update_policy`):**
    - Validates the new `RiskConfig` *before* touching the running engine.
    - Releases `DefaultRiskEngine`'s OS lock, reloads a new `DefaultRiskEngine` against the **same** SQLite positions, `risk_state.json`, `kill_switch.json`, and `audit.jsonl`, and appends a hash-chained `policy_updated` record. Editing rules does not clear a latched kill switch.
 4. **Decorator Scenario Registry (`ui/scenarios.py`):**
-   - All 8 live attack scenarios self-register via `@register_scenario("<id>")` and run genuinely through `TradeGateway` / `DefaultRiskEngine` — zero mocked responses.
+   - `@register_scenario("<id>")` registers the standard and Chaos scenarios. They use synthetic inputs in the Paper Sandbox.
 5. **Defense-in-Depth Headers (`ui/server.py`):**
    - Every response sets `Content-Security-Policy` (`script-src 'self'; frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store`.
    - Static assets are served strictly from an explicit route allowlist (`/assets/styles.css`, `/assets/app.js`) loaded from package resources—path traversal is impossible by construction.
@@ -339,10 +348,10 @@ The Web UI (`tradegate ui`) runs on Python's stdlib `ThreadingHTTPServer` with z
 
 | Decision | Why We Chose It | When to Revisit |
 | --- | --- | --- |
-| Stdlib `ThreadingHTTPServer` for `tradegate ui` | Zero extra runtime dependencies (`pip install .` works out of the box), easy to audit, fast container builds. | If hosted traffic exceeds hundreds of concurrent SSE/WebSocket streams, swap `ui/server.py` for Starlette/Uvicorn while keeping `sandbox.py`, `policy.py`, and `scenarios.py` untouched. |
+| Stdlib `ThreadingHTTPServer` for `tradegate ui` | The base package serves the guest UI without a separate web framework. | Reassess concurrency and resource limits against measured deployment traffic. |
 | Single cohesive `DefaultRiskEngine` (~980 lines) | Keeps locking, two-phase state persistence (`pending` flag), and audit ordering in one readable place rather than scattered across mixins. | Only split if adding fundamentally new asset classes (options/futures margin). |
 | Local OS file locks + SQLite + JSONL | Zero external infra (no Postgres/Redis required to run locally or inside a single container). | If building a multi-node active-active enterprise control plane. |
-| Vanilla HTML/CSS/JS frontend | Zero build pipeline, instant startup, zero supply-chain bloat, strict `script-src 'self'` CSP. | Only if the UI grows into a multi-page enterprise admin console with complex state routing. |
+| Vanilla HTML/CSS/JS frontend | The web UI serves packaged assets without an npm build or CDN. | Revisit if client-side routing or state management becomes complex. |
 
 ---
 

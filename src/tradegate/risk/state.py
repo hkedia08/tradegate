@@ -49,6 +49,8 @@ class OrderRecord:
     open: bool = True
     fill_keys: list[str] = field(default_factory=list)
     sell_credit_revoked: bool = False
+    # Terminal status confirmed when the reservation closed; None if closed without a confirmed broker outcome.
+    closed_status: str | None = None
 
     @property
     def remaining(self) -> Quantity:
@@ -80,7 +82,12 @@ class OrderRecord:
             open=data.get("open", True),
             fill_keys=[_canonical_fill_key(k) for k in data.get("fill_keys", [])],
             sell_credit_revoked=data.get("sell_credit_revoked", data["side"] == "SELL"),
+            closed_status=data.get("closed_status"),
         )
+        if record.closed_status not in (None, "FILLED", "CANCELLED", "REJECTED", "EXPIRED") or (
+            record.closed_status is not None and record.open
+        ):
+            raise RiskStateError("invalid order reservation close status")
         if (
             record.quantity <= 0
             or not 0 <= record.filled_quantity <= record.quantity

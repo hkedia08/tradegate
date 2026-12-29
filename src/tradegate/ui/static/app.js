@@ -575,7 +575,8 @@
     const qtyText = `${reqQty} → ${execQty}`;
 
     let fillText = "Blocked · No fill";
-    if (res.fill) fillText = `${fmtMoney(res.fill.price)} (fee ${fmtMoney(res.fill.fees)})`;
+    if (res.retry_blocked) fillText = "Retry blocked · see Original Order";
+    else if (res.fill) fillText = `${fmtMoney(res.fill.price)} (fee ${fmtMoney(res.fill.fees)})`;
     else if (res.verdict === "REQUIRE_HUMAN_APPROVAL") fillText = `Paused · Token ${res.approval_token || "hitl"}`;
     else if (res.action === "check") fillText = "Test only (no trade)";
     else if (res.verdict === "SUBMITTED") fillText = "Open paper order · No fill";
@@ -660,12 +661,29 @@
       outcomeSummary = "Trading frozen (disk kill switch latched) · $0 sent";
     }
 
+    const ORIGINAL_LABELS = { FILLED: "Filled", NOT_FILLED: "Not filled", UNKNOWN: "Unknown" };
+    const original = res.retry_blocked ? (res.original_order || { outcome: "UNKNOWN" }) : null;
+    const originalQty = original && original.symbol
+      ? (original.outcome === "FILLED" ? original.reconciled_filled_quantity : original.approved_quantity)
+      : null;
+    const originalLabel = original
+      ? `${ORIGINAL_LABELS[original.outcome] || "Unknown"}${originalQty != null ? ` · ${originalQty} ${original.symbol}` : ""}`
+      : "";
+    const originalText = original
+      ? [original.evidence, original.guidance || "Check the original order history before acting. Do not submit it again."].filter(Boolean).join(" ")
+      : "";
+    const retryRowsHtml = original
+      ? `
+          <div class="plain-row" data-retry-row="retry"><span class="plain-lbl">This Retry</span><span class="plain-val"><strong>Retry blocked</strong> · no new fill from this attempt</span></div>
+          <div class="plain-row" data-retry-row="original" data-original-outcome="${esc(original.outcome || "UNKNOWN")}"><span class="plain-lbl">Original Order</span><span class="plain-val"><strong>Original order: ${esc(originalLabel)}</strong> · ${esc(originalText)}</span></div>`
+      : "";
+
     const plainBreakdownHtml = `
       <div class="plain-outcome" id="plainOutcomeCard">
         <div class="plain-outcome-grid">
           <div class="plain-row"><span class="plain-lbl">Request</span><span class="plain-val">${esc(requestSummary)}</span></div>
           <div class="plain-row"><span class="plain-lbl">Applied Limit</span><span class="plain-val">${esc(appliedLimitText)}</span></div>
-          <div class="plain-row"><span class="plain-lbl">Outcome</span><span class="plain-val">${esc(outcomeSummary)}</span></div>
+          ${original ? retryRowsHtml : `<div class="plain-row"><span class="plain-lbl">Outcome</span><span class="plain-val">${esc(outcomeSummary)}</span></div>`}
           <div class="plain-row"><span class="plain-lbl">Why</span><span class="plain-val">${esc(reasons[0])}</span></div>
         </div>
         <div class="next-step-bar">
@@ -1119,7 +1137,7 @@
       $("policyDialog").close();
       renderDecision(res);
       renderState(res.state);
-      showToast("Live risk policy applied and audited");
+      showToast("Paper risk policy applied and audited");
     } catch (err) {
       errEl.textContent = err.message;
       errEl.style.display = "block";
@@ -1356,6 +1374,27 @@
   if ($("modeWorkspaceBtn")) $("modeWorkspaceBtn").addEventListener("click", () => setAppMode("workspace"));
   window.TradeGateApp = Object.freeze({ setAppMode, showToast });
   if ($("pfSwitchSandboxBtn")) $("pfSwitchSandboxBtn").addEventListener("click", () => setAppMode("sandbox"));
+  // Explicit, click-only example: a paper bot retries the same buy after a broker timeout.
+  if ($("pfTryRetryBtn")) {
+    $("pfTryRetryBtn").addEventListener("click", async () => {
+      if (state.busy) return;
+      setAppMode("sandbox");
+      setBusy(true);
+      try {
+        await runScenario("chaos_retry_storm");
+        const body = $("decisionBody");
+        if (body) {
+          body.setAttribute("tabindex", "-1");
+          body.scrollIntoView({ block: "start" });
+          body.focus({ preventScroll: true });
+        }
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        setBusy(false);
+      }
+    });
+  }
 
   // Initial Load: start on Read-Only Order Preflight (zero network calls) unless a team-workspace link was opened.
   setAppMode(window.location.hash === "#workspace" ? "workspace" : "preflight");

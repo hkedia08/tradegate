@@ -40,7 +40,7 @@
       </div>
       <div class="brand-text">
         <span class="brand-name">TRADEGATE</span>
-        <span class="brand-sub">EXECUTION FIREWALL</span>
+        <span class="brand-sub">PRE-TRADE RISK CHECKS</span>
       </div>
       <span class="mode-chip" id="topModeChip" title="Holdings and orders stay in the browser. Optional server AI sends only the goal and currency when you choose it. No broker access.">
         <span class="status-dot dot-green" id="brandDot" style="width:7px;height:7px;"></span>
@@ -84,6 +84,10 @@
         <h1 class="pf-title">Check a trade before you place it</h1>
         <p class="pf-subtitle">
           Holdings and orders stay in your browser.<span data-hosted-only> The separate opt-in server AI draft, when configured, sends only your entered goal and currency.</span> <strong>Informational only</strong>; no orders are sent or enforced.
+        </p>
+        <p class="pf-try" data-hosted-only>
+          <button type="button" class="pf-try-btn" id="pfTryRetryBtn">Try a bot retry example</button>
+          <span class="pf-try-note">Paper money only · no CSV or login · runs when you click</span>
         </p>
       </div>
       <div class="pf-intro-actions">
@@ -360,8 +364,6 @@
         <span class="arena-sub-tag">Hosted Paper Simulation · No real orders or live broker · Verify locally via CLI</span>
       </div>
       <div class="arena-metrics" id="arenaLiveStats">
-        <span class="arena-stat"><strong>&lt;1 ms</strong> rule eval</span>
-        <span class="arena-sep">·</span>
         <span class="arena-stat"><strong id="arenaBlockedCount">0</strong> attacks blocked this session</span>
         <span class="arena-sep">·</span>
         <span class="arena-stat"><strong>SHA-256</strong> hash chain</span>
@@ -384,7 +386,7 @@
     <section class="col">
       <div class="card" style="flex: 1;">
         <div class="card-hdr">
-          <span class="card-title">Live Attack Suite</span>
+          <span class="card-title">Paper Attack Suite</span>
           <button type="button" class="btn-sm" id="runSequenceBtn">Run All 8</button>
         </div>
 
@@ -525,7 +527,7 @@
               <span class="scenario-num">08</span>
               <span class="scenario-meta">
                 <span class="scenario-name">Catch a Fake / Edited Log</span>
-                <span class="scenario-sub">Edit 1 word in log → caught instantly</span>
+                <span class="scenario-sub">Edit 1 word in log → hash check fails</span>
               </span>
               <span class="scenario-status" id="st-tamper_audit"></span>
             </button>

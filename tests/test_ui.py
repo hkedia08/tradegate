@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import urllib.error
 import urllib.request
@@ -86,7 +87,10 @@ def test_ui_index_and_initial_state(ui_server: tuple[str, Path]) -> None:
     status, html = _http_request(base_url, "GET", "/")
     assert status == 200
     assert "TRADEGATE" in html
-    assert "EXECUTION FIREWALL" in html
+    assert "PRE-TRADE RISK CHECKS" in html
+    for claim in ("EXECUTION FIREWALL", "&lt;1 ms", "Live Attack Suite", "caught instantly", "universal"):
+        assert claim not in html
+    assert 'id="pfTryRetryBtn"' in html
     assert 'property="og:title"' in html
     assert 'rel="icon"' in html
     assert "/assets/styles.css" in html
@@ -334,6 +338,9 @@ def test_ui_all_seven_scenarios_and_kill_switch_and_reset(ui_server: tuple[str, 
     assert r2["verdict"] == "BLOCKED"
     assert r2["approved"] is False
     assert any("duplicate" in reason.lower() for reason in r2["reasons"])
+    assert r2["retry_blocked"] is True
+    assert r2["original_order"]["outcome"] == "FILLED"
+    assert r1["retry_blocked"] is False and r1["original_order"] is None
 
     # 3. Oversized hallucination -> monotone binary-search downsize to 49 MSFT
     status, r3 = _http_request(base_url, "POST", "/api/scenario/oversized_downsize", {})
@@ -977,6 +984,14 @@ def test_ui_chaos_agent_arena_and_healthz_metrics(ui_server: tuple[str, Path]) -
             assert res["retry_summary"]["total_attempts"] == 5
             assert res["retry_summary"]["executed"] == 1
             assert res["retry_summary"]["suppressed"] == 4
+            first_id = res["retry_summary"]["attempts"][0]["client_order_id"]
+            assert res["retry_blocked"] is True
+            assert res["original_order"]["client_order_id"] == first_id
+            assert res["original_order"]["outcome"] == "FILLED"
+            assert (res["original_order"]["reconciled_filled_quantity"], res["original_order"]["symbol"]) == (
+                15,
+                "NVDA",
+            )
         if attack_id == "chaos_hitl_escalation":
             assert res["requires_human_approval"] is True
             assert res["approval_token"].startswith("hitl-")
@@ -1051,6 +1066,8 @@ def test_offline_preflight_export_is_self_contained(tmp_path: Path) -> None:
     assert 'data-tg-offline="1"' in page
     assert "OFFLINE FILE" in page
     assert f"source {sha[:12]}" in page
+    # The paper retry example needs the hosted sandbox, so the offline file must not show a dead button.
+    assert "pfTryRetryBtn" not in page
 
     # No external resources: everything is inline and the CSP blocks network access.
     assert "<script src" not in page
@@ -1172,6 +1189,56 @@ def test_late_csv_read_cannot_restore_cleared_data_or_replace_paste(governance_p
     assert page.locator("#pfSymbolList option").count() == 0
 
 
+def test_desk_file_name_never_sets_timestamp_or_overrides_currency(governance_page: Any) -> None:
+    page = governance_page
+    verdict = page.locator("#pfVerdictBox")
+    diag = page.locator("#pfCsvDiagnostics")
+    inr = b"symbol,quantity,average_price,last_price\nM&M,3,1500.25,1600.5\n"
+    page.click("#pfLimitsDetails summary")
+
+    def load(name: str, buffer: bytes = inr) -> None:
+        page.fill("#pfTimestamp", "2026-12-29T09:30")
+        page.set_input_files("#pfCsvFile", {"name": name, "mimeType": "text/csv", "buffer": buffer})
+        pw_expect = pytest.importorskip("playwright.sync_api").expect
+        pw_expect(page.locator("#pfCsvText")).to_have_value(re.compile("M&M"))
+        assert page.input_value("#pfTimestamp") == ""
+
+    load("holdings-INR-2026-01-05.csv")
+    hint = page.inner_text("#pfCsvNameHint")
+    assert "INR export dated 2026-01-05" in hint and "not proof" in hint
+    assert "Currency conflict" in diag.inner_text()
+    page.fill("#pfSymbol", "M&M")
+    page.fill("#pfPrice", "1600.5")
+    page.fill("#pfQty", "1")
+    page.press("#pfQty", "Enter")
+    assert verdict.get_attribute("data-status") == "CANNOT_EVALUATE"
+    assert "Currency conflict" in page.inner_text("#pfResultBody")
+    assert not page.is_visible("#pfImpactTable")
+
+    page.select_option("#pfCurrency", "INR")
+    assert "Currency conflict" not in diag.inner_text()
+    page.press("#pfQty", "Enter")
+    assert verdict.get_attribute("data-status") != "CANNOT_EVALUATE"
+    assert "Snapshot timestamp not provided" in page.inner_text("#pfResultBody")
+
+    page.select_option("#pfCurrency", "USD")
+    assert "Currency conflict" in diag.inner_text()
+    page.fill("#pfCsvText", page.input_value("#pfCsvText") + "TCS,1,1,1\n")
+    assert "Currency conflict" not in diag.inner_text()
+    assert page.locator("#pfCsvNameHint").count() == 0
+
+    load("my-holdings.csv")
+    assert page.locator("#pfCsvNameHint").count() == 0
+    assert "Currency conflict" not in diag.inner_text()
+
+    # Real Desk exports use CRLF; the textarea normalizes it to LF, which must not drop the hint or the block.
+    load("holdings-INR-2026-12-29.csv", inr.replace(b"\n", b"\r\n") + b"RELIANCE,2,2500,2400\r\n")
+    assert page.locator("#pfCsvNameHint").count() == 1
+    assert "Currency conflict" in diag.inner_text()
+    page.select_option("#pfCurrency", "INR")
+    assert "Currency conflict" not in diag.inner_text()
+
+
 @pytest.mark.parametrize("width", [390, 1366])
 def test_accessible_mode_navigation(ui_server: tuple[str, Path], width: int) -> None:
     playwright = pytest.importorskip("playwright.sync_api")
@@ -1208,6 +1275,41 @@ def test_accessible_mode_navigation(ui_server: tuple[str, Path], width: int) -> 
             assert main.locator(':scope > [role="tabpanel"]:visible').count() == 1
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert main.locator("#pfPreview").count() == 1
+        assert not errors
+        browser.close()
+
+
+@pytest.mark.parametrize(("width", "height"), [(320, 640), (390, 844), (1366, 900)])
+def test_first_screen_retry_example_and_reachable_preflight(
+    ui_server: tuple[str, Path], width: int, height: int
+) -> None:
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as pw:
+        if not Path(pw.chromium.executable_path).exists():
+            pytest.skip("Playwright Chromium not installed")
+        browser = pw.chromium.launch()
+        page = browser.new_page(viewport={"width": width, "height": height})
+        requests: list[str] = []
+        errors: list[str] = []
+        page.on("request", lambda req: requests.append(f"{req.method} {req.url}"))
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(ui_server[0])
+        page.wait_for_load_state("networkidle")
+
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        # The primary preflight action is fully on screen at first view, before any scrolling.
+        box = page.locator("#pfRunBtn").bounding_box()
+        assert box is not None and box["y"] >= 0 and box["y"] + box["height"] <= height
+        try_btn = page.locator("#pfTryRetryBtn")
+        playwright.expect(try_btn).to_be_visible()
+        assert not [r for r in requests if "/api/scenario" in r or "/api/state" in r]
+
+        try_btn.click()
+        playwright.expect(page.locator("#modeSandboxBtn")).to_have_attribute("aria-selected", "true")
+        playwright.expect(page.locator('[data-retry-row="retry"]')).to_contain_text("Retry blocked")
+        playwright.expect(page.locator('[data-retry-row="original"]')).to_contain_text("Original order: Filled")
+        assert [r for r in requests if "/api/scenario/" in r] == [f"POST {ui_server[0]}/api/scenario/chaos_retry_storm"]
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert not errors
         browser.close()
 
@@ -2337,3 +2439,33 @@ def test_ui_api_rejects_non_ascii_lookalike_symbols(ui_server: tuple[str, Path])
     )
     assert status == 400
     assert "ascii" in err_pol["error"].lower()
+
+
+def test_retry_storm_original_uses_only_the_matching_first_result() -> None:
+    from tradegate.ui.scenarios import _storm_retry_view
+
+    first = {
+        "client_order_id": "s-1",
+        "approved": True,
+        "submitted": False,
+        "status": "UNKNOWN",
+        "fill": None,
+        "requested_quantity": 15,
+        "adjusted_quantity": None,
+        "reasons": [],
+        "retry_blocked": False,
+    }
+    blocked = {
+        "retry_blocked": True,
+        "reasons": ["duplicate: identical order 's-1' approved 0s ago"],
+        "original_order": {"outcome": "UNKNOWN", "client_order_id": "s-5"},
+    }
+    assert _storm_retry_view(first, blocked, "NVDA", "BUY")["original_order"]["outcome"] == "UNKNOWN"
+    filled = {**first, "submitted": True, "status": "FILLED", "fill": {"quantity": 15}}
+    assert _storm_retry_view(filled, blocked, "NVDA", "BUY")["original_order"]["outcome"] == "FILLED"
+    other = {**blocked, "reasons": ["duplicate: identical order 'elsewhere' approved 0s ago"]}
+    assert _storm_retry_view(filled, other, "NVDA", "BUY")["original_order"] == blocked["original_order"]
+    assert _storm_retry_view(filled, {"retry_blocked": False, "reasons": ["kill switch active"]}, "NVDA", "BUY") == {
+        "retry_blocked": False,
+        "original_order": None,
+    }

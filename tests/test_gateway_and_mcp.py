@@ -527,3 +527,155 @@ def test_gateway_handles_broker_rejection_and_ambiguous_failure(tmp_path: Path, 
         ]
         assert outcomes == [agent_id, agent_id]
         assert gw.verify_audit_chain()["ok"] is True
+
+
+def _count_submits(gw: TradeGateway, fault: str | None = None) -> list[str]:
+    calls: list[str] = []
+    real = gw.broker.submit
+
+    def submit(order):
+        calls.append(order.client_order_id)
+        if fault == "before" and len(calls) == 1:
+            raise TimeoutError("acknowledgement lost")
+        result = real(order)
+        if fault == "after" and len(calls) == 1:
+            raise TimeoutError("acknowledgement lost")
+        return result
+
+    gw.broker.submit = submit  # type: ignore[method-assign]
+    return calls
+
+
+def _buy(gw: TradeGateway, coid: str, quantity: int = 10) -> dict:
+    return gw.submit_guarded_order(client_order_id=coid, symbol="AAPL", side="BUY", quantity=quantity)
+
+
+@pytest.mark.parametrize(("fault", "paper_fills"), [("before", 0), ("after", 1)])
+def test_retry_after_lost_ack_is_blocked_and_original_stays_unknown(
+    tmp_path: Path, fault: str, paper_fills: int
+) -> None:
+    with _make_gateway(tmp_path) as gw:
+        calls = _count_submits(gw, fault)
+        first = _buy(gw, "lost-ack")
+        assert (first["status"], first["retry_blocked"], first["original_order"]) == ("UNKNOWN", False, None)
+    # Reopen durable state: the engine cannot tell "filled" from "never reached the broker" here.
+    with _make_gateway(tmp_path) as gw:
+        retry_calls = _count_submits(gw)
+        retry = _buy(gw, "lost-ack")
+        assert (retry["approved"], retry["submitted"], retry["status"]) == (False, False, "REJECTED")
+        assert retry["retry_blocked"] is True
+        original = retry["original_order"]
+        assert original["outcome"] == "UNKNOWN"
+        assert original["client_order_id"] == "lost-ack"
+        assert "Do not submit it again" in original["guidance"]
+        assert retry_calls == [] and calls == ["lost-ack"]
+        assert len(gw.broker.get_fills(SESSION_TIME - timedelta(days=1))) == paper_fills
+
+
+def test_retry_reports_filled_and_rejected_originals_from_matched_records(tmp_path: Path) -> None:
+    from tradegate.brokers.errors import OrderRejectedError
+
+    with _make_gateway(tmp_path) as gw:
+        calls = _count_submits(gw)
+        assert _buy(gw, "done-1")["fill"] is not None
+        filled = _buy(gw, "done-1")
+        assert filled["retry_blocked"] is True
+        assert filled["original_order"]["outcome"] == "FILLED"
+        assert filled["original_order"]["reconciled_filled_quantity"] == 10
+
+        def reject(order):
+            calls.append(order.client_order_id)
+            raise OrderRejectedError("venue rejected")
+
+        gw.broker.submit = reject  # type: ignore[method-assign]
+        rejected = _buy(gw, "rej-1", quantity=3)
+        assert (rejected["status"], rejected["retry_blocked"], rejected["original_order"]) == ("REJECTED", False, None)
+        again = _buy(gw, "rej-1", quantity=3)
+        assert again["retry_blocked"] is True
+        assert again["original_order"]["outcome"] == "NOT_FILLED"
+        assert "explicitly rejected" in again["original_order"]["evidence"]
+        assert again["original_order"]["guidance"] != again["original_order"]["evidence"]
+        assert calls == ["done-1", "rej-1"]
+
+        # The same ID reused for another side is not matched evidence of this order's outcome.
+        wrong_side = gw.submit_guarded_order(client_order_id="done-1", symbol="AAPL", side="SELL", quantity=1)
+        assert (wrong_side["retry_blocked"], wrong_side["original_order"]["outcome"]) == (True, "UNKNOWN")
+
+        # An unrelated rejection is not a retry and says nothing about any original order.
+        gw.engine.activate_kill_switch("test halt", actor="test")
+        halted = _buy(gw, "halt-1")
+        gw.engine.reset_kill_switch("test done", actor="test")
+        assert halted["approved"] is False
+        assert (halted["retry_blocked"], halted["original_order"]) == (False, None)
+
+
+def test_ambiguous_or_unmatched_evidence_never_claims_an_original_outcome(tmp_path: Path) -> None:
+    from tradegate.brokers.errors import DuplicateOrderError
+    from tradegate.core.models import Fill
+
+    with _make_gateway(tmp_path) as gw:
+        calls = _count_submits(gw, "before")
+        assert _buy(gw, "part-1")["status"] == "UNKNOWN"
+        gw.engine.on_fill(
+            Fill(
+                client_order_id="part-1",
+                broker_order_id="b-part-1",
+                instrument=Instrument(symbol="AAPL", market=Market.US, exchange="NASDAQ", currency="USD"),
+                side=Side.BUY,
+                quantity=4,
+                price=Decimal("200"),
+                fees=Decimal("1"),
+                filled_at=SESSION_TIME,
+            )
+        )
+        partial = _buy(gw, "part-1")
+        assert partial["original_order"]["outcome"] == "UNKNOWN"
+        assert partial["original_order"]["reconciled_filled_quantity"] == 4
+
+        # A broker-side duplicate closes the new reservation but never proves the earlier one missed.
+        def broker_duplicate(order):
+            calls.append(order.client_order_id)
+            raise DuplicateOrderError("client_order_id already submitted")
+
+        gw.broker.submit = broker_duplicate  # type: ignore[method-assign]
+        dup = _buy(gw, "seen-at-broker", quantity=2)
+        assert (dup["status"], dup["retry_blocked"], dup["original_order"]["outcome"]) == ("REJECTED", True, "UNKNOWN")
+        assert _buy(gw, "seen-at-broker", quantity=2)["original_order"]["outcome"] == "UNKNOWN"
+
+        same_id = ["duplicate: client_order_id 'x' was already approved"]
+        other_account = gw.engine.retry_assessment(
+            "another-account", gw.build_order(client_order_id="part-1", symbol="AAPL", side="BUY", quantity=10), same_id
+        )
+        assert other_account["original_order"]["outcome"] == "UNKNOWN"
+        never = gw.build_order(client_order_id="never-seen", symbol="AAPL", side="BUY", quantity=10)
+        assert gw.engine.retry_assessment("mcp-paper", never, same_id)["original_order"]["outcome"] == "UNKNOWN"
+        new_id = gw.build_order(client_order_id="new-id", symbol="AAPL", side="BUY", quantity=10)
+        lookalike = gw.engine.retry_assessment("mcp-paper", new_id, ["duplicate: identical order 'part-1' approved"])
+        assert (lookalike["retry_blocked"], lookalike["original_order"]["outcome"]) == (True, "UNKNOWN")
+        assert calls == ["part-1", "seen-at-broker"]
+        assert gw.verify_audit_chain()["ok"] is True
+
+
+def test_close_status_round_trips_and_rejects_invalid_values() -> None:
+    from tradegate.risk.state import OrderRecord, RiskStateError
+
+    base = {
+        "client_order_id": "c1",
+        "strategy_id": "s",
+        "market": "US",
+        "symbol": "AAPL",
+        "side": "BUY",
+        "quantity": 1,
+        "order_type": "MARKET",
+        "approved_at": SESSION_TIME.isoformat(),
+        "trading_day": "2026-06-16",
+        "notional": "200",
+        "est_cost": "1",
+        "fingerprint": "f",
+        "open": False,
+    }
+    assert OrderRecord.from_json(base).closed_status is None
+    assert OrderRecord.from_json({**base, "closed_status": "REJECTED"}).closed_status == "REJECTED"
+    for bad in ({**base, "closed_status": "SUBMITTED"}, {**base, "open": True, "closed_status": "REJECTED"}):
+        with pytest.raises(RiskStateError):
+            OrderRecord.from_json(bad)

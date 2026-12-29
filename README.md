@@ -5,20 +5,23 @@
 [![PyPI](https://img.shields.io/pypi/v/tradegate-firewall)](https://pypi.org/project/tradegate-firewall/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**TradeGate helps you check proposed trades, review them with a team, and test deterministic risk controls. Its built-in execution adapters are paper-only.**
+**[Open Order Preflight](https://hkedia08-tradegate.hf.space/) to check a proposed trade against your real holdings CSV.** No login required. This read-only check runs in your browser. It does not upload your holdings, place orders or enforce limits at your broker.
 
-- **[Open Order Preflight](https://hkedia08-tradegate.hf.space/)** — No login. Check a proposed cash-equity trade against your holdings CSV and cash balance in the browser. This is informational, not a broker control.
-- **[Open Team Workspaces](https://tradegate.whitebeach-f6053e4d.centralindia.azurecontainerapps.io/#workspace)** — On the separate Azure deployment (sign-in is off in the Hugging Face app), sign in to review paper proposals against workspace policy and agent budgets. A different authorized person must approve; approval records a decision, not an order.
-- **[Run locally](#local-paper-quickstart)** — Test the Python risk engine and its SHA-256 audit trail without broker credentials. For agents, connect the [local MCP server](#mcp-server) or the [optional stdio proxy](#optional-paper-mcp-proxy).
+Choose a file or [paste the sample CSV](#read-only-cash-equity-order-preflight), select USD or INR, enter cash and a proposed trade, then choose **Run Read-Only Preflight**. Add a limit to see which holdings would breach it.
+
+- **Paper Sandbox** uses a separate simulated account, not your CSV. [Run the paper gateway locally](#local-paper-quickstart) without broker credentials, or add the `mcp` extra for [seven local tools](#mcp-server).
+- **[Team Workspaces](#team-workspaces-optional-sign-in)** require sign-in on a separate deployment. Approval requires a different authorized reviewer and records a decision, not an order.
+
+**Beyond native broker controls:** The local gateway can block an agent's `$200` paper buy when only `$100` remains in its [session budget](docs/ARCHITECTURE.md#agent-governance-in-the-python-gateway), even if the account has enough buying power.
 
 [Watch the 54-second launch demo](https://youtu.be/sjqy-Yw7o90) · [Plans](https://hkedia08-tradegate.hf.space/pricing) · [Privacy](https://hkedia08-tradegate.hf.space/privacy) · [Terms](https://hkedia08-tradegate.hf.space/terms)
 
 ## Local paper quickstart
 
-With **Python 3.12+**, run these commands from a fresh directory, preferably in a virtual environment. They use an isolated SQLite paper broker, not a live account.
+For the published release, use **Python 3.12+** in a fresh virtual environment and an empty directory. These commands use an isolated SQLite paper account.
 
 ```bash
-python -m pip install tradegate-firewall
+python -m pip install "tradegate-firewall==0.3.0"
 tradegate init --preset strict-sandbox
 tradegate doctor --config policy.yaml --verify
 tradegate demo --keep-dir demo
@@ -32,24 +35,38 @@ To open the local web app, run `tradegate ui` (default: `http://127.0.0.1:8790/`
 ### Published package, source and hosted app
 
 - **[PyPI 0.3.0](https://pypi.org/project/tradegate-firewall/0.3.0/) / [GitHub v0.3.0](https://github.com/hkedia08/tradegate/releases/tag/v0.3.0):** Includes Order Preflight, Paper Sandbox, `doctor --verify`, the stdio proxy and the seven-tool local MCP server (install the `mcp` extra). It does not include the `saas` extra or `tradegate saas`.
-- **Current source:** `python -m pip install .` installs the current core, including paper-order and preflight improvements since v0.3.0. Use `python -m pip install ".[saas]"` to run signed-in Team Workspaces with your own OIDC provider and database.
-- **Hosted app ([hkedia08-tradegate.hf.space](https://hkedia08-tradegate.hf.space/), a Hugging Face Space):** Offers browser preflight and a server-backed Paper Sandbox; sign-in is off. Its [MCP setup kit](https://hkedia08-tradegate.hf.space/api/mcp-config) generates local client configuration for the seven-tool local server; it is **not** a remote MCP server. Signed-in Team Workspaces run on a separate Azure deployment, which served an older preflight build and a six-tool setup kit when this was written.
+- **Source since v0.3.0 (0.4.0 pre-release, not published):** The repository's version is `0.4.0`, but no 0.4.0 package, tag or release exists yet; `pip install tradegate-firewall` still installs 0.3.0. From the repository root, `python -m pip install .` includes stricter CSV checks and `tradegate export-preflight`. Use `python -m pip install ".[saas]"` for Team Workspaces with your own OIDC provider and database.
+- **[Hosted app](https://hkedia08-tradegate.hf.space/):** The Hugging Face Space opens on browser preflight with sign-in off. Its [MCP setup kit](https://hkedia08-tradegate.hf.space/api/mcp-config) generates local configuration, not a remote MCP server. The separate Azure workspace can run a different version. [Check the build](#interactive-web-ui) before relying on a source change on either host.
+
+### Reading a blocked retry (unreleased)
+
+The separate retry and original-order results are **not in v0.3.0 or the unpatched `6c6df210` source**. From a checkout with the retry change, run `python -m pip install .` and `tradegate ui`. In a fresh **Paper Sandbox → Suite (8)**, choose **Normal Buy Order**, then **Double-Click / Retry Bug**. The first order fills 50 AAPL shares. **Retry blocked** means this attempt added no fill; it did not cancel the original. On the first screen, **Try a bot retry example** runs a similar paper-only retry storm when you click it; it needs no CSV or sign-in.
+
+When `submit_guarded_order` returns `retry_blocked: true`, check `original_order.outcome` and the accompanying `evidence` and `guidance`:
+
+| Original order | What the evidence shows |
+| --- | --- |
+| **Filled** (`FILLED`) | Reconciled fills cover the full approved quantity, which may be smaller than requested. |
+| **Not filled** (`NOT_FILLED`) | The paper broker explicitly rejected the original and no fill was reconciled. |
+| **Unknown** (`UNKNOWN`) | The evidence is incomplete or doesn't match. A partial fill, an open order or a lost acknowledgement can all leave the outcome unknown. |
+
+A timeout can happen **after** a fill. Do not resubmit an unknown order. Check the paper broker's history using the original `client_order_id`; `submitted: false` on the retry says nothing about the first attempt.
 
 ## Read-Only Cash-Equity Order Preflight
 
-Open the hosted app or `tradegate ui`. No account or broker credentials needed. Paste or open a holdings CSV such as this synthetic sample, choose USD, enter `500` as available cash, then check a buy of `1` share of `AAPL` at `200`.
-
-> [!WARNING]
-> The CSV safeguards below (blocking shifted columns, ambiguous price headers and over-long numbers) are in current source, not in PyPI 0.3.0 or older hosted builds such as the separate Azure deployment; those builds can accept such a CSV and report a misleading result. The Hugging Face app served commit `d5f95d2` with these safeguards when this was written. Until a host passes the deployment check (see [Interactive Web UI](#interactive-web-ui)), don't rely on it for these checks. From a clone of this repository, run current source with `python -m pip install .` then `tradegate ui`, and use the canonical headers with grouped values quoted.
-
-To share or keep the current-source preflight as one file, run `tradegate export-preflight -o tradegate-preflight.html` from that install (add `--revision $(git rev-parse HEAD)` to record the commit; it only creates a new `.html` file and never overwrites one). The file opens directly from disk in a browser, with no server, install or account. It inlines the same engine, controller and styles as the web app, contains only the Order Preflight (CSV upload or paste, before/after impact, manual limits, local-rules goal preview, Clear All), and its Content-Security-Policy blocks all network requests; server and on-device AI are not included. It saves nothing itself; use **Clear All** to erase inputs. The banner shows the package version, recorded commit and engine hashes, and the command prints the file's SHA-256.
+In [Order Preflight](https://hkedia08-tradegate.hf.space/) or `tradegate ui`, choose **Paste CSV** and try this synthetic snapshot:
 
 ```csv
 symbol,quantity,average_price,last_price
 AAPL,2,180.00,200.00
 ```
 
-With no fees or custom limits entered, **Run Read-Only Preflight** shows $300.00 in remaining cash. It does not report a risk-limit pass unless you enter limits to check.
+Choose USD, enter `500` cash and check a buy of `1` AAPL at `200`. With fees blank, remaining cash is **$300.00**. With no custom limits, there is no pass verdict. Set **Max Single-Position (%)** to `66` and run again: AAPL would be **66.67%** of the portfolio (`$600` of `$900`), above the cap.
+
+> [!WARNING]
+> PyPI 0.3.0 and older hosted builds can accept shifted columns, ambiguous price headers or overlong numbers and give misleading results. For those safeguards, use current source or a [verified deployment](#interactive-web-ui). Quote grouped numbers such as `"1,234.50"`.
+
+For an offline copy, run `tradegate export-preflight -o tradegate-preflight.html` from a current-source install. Add `--revision $(git rev-parse HEAD)` to record the source commit. The command creates a new file without overwriting one and prints its SHA-256. Open the file directly in a browser: it embeds the preflight engine, controller and styles, blocks network requests and omits AI, accounts and the sandbox. The banner shows the version, revision if recorded, and engine hashes. Use **Clear All** to erase inputs.
 
 ![TradeGate — Read-Only In-Browser Order Risk Preflight](docs/assets/tradegate-preflight.png)
 
@@ -128,27 +145,13 @@ For a full walkthrough of the codebase, data flows, Mermaid diagrams, invariants
 ## Architecture
 
 ```
-AI Agent / MCP Client (Claude Desktop, Cursor, Windsurf, OpenAI Agents, LangGraph)
-                    |
-                    |  1-Line MCP Stdio Proxy (`tradegate proxy --policy policy.yaml -- ...`)
-                    v
-         +---------------------+
-         |   TradeGate Proxy   |  <-- Read-only tools pass straight through
-         |  6 Broker Profiles  |  <-- Order tools normalized to OrderIntent
-         +---------------------+
-               |          |
-               v          v
-  +------------------+  +------------------------------------------+
-  | DefaultRiskEngine|  | Upstream Broker MCP Server (or Paper DB) |
-  |------------------|  |------------------------------------------|
-  | 17 gate rules    |  | - Alpaca / Zerodha Kite / IBKR           |
-  |  8 sizing rules  |  | - Hyperliquid / Coinbase / Generic MCP   |
-  | HITL soft-cap    |  | - Built-in LocalPaperBroker (SQLite)     |
-  | Monotone bsearch |  +------------------------------------------+
-  | OS writer lock   |
-  | Latching KillSw  |
-  | SHA-256 audit    |
-  +------------------+
+Holdings CSV -> browser preflight -> report only
+Team proposal -> independent review -> decision record only
+
+Local MCP / Python / Paper Sandbox -> TradeGateway -> risk checks -> paper adapter
+
+Optional stdio proxy -> recognized order calls -> shadow portfolio checks -> paper upstream
+                     -> unrecognized calls pass through unchecked
 ```
 
 ### Key controls
@@ -188,7 +191,7 @@ For **TradingAgents**, **LangGraph**, **OpenAI Agents SDK**, and **CrewAI** inte
 <details>
 <summary>Sample output from the local demo</summary>
 
-Sample output captured directly from `tradegate demo` on Windows (Python 3.12.10):
+One `tradegate demo` run on Windows (Python 3.12.10). Timings are measurements from that run, not latency guarantees:
 
 ```text
 TradeGate Execution Firewall - Reproducible Local Demo
@@ -252,10 +255,10 @@ For a hosted UI, set these optional environment variables before starting `trade
 
 The separate **Paper Sandbox** tab provides an isolated `$100,000` paper account (`AAPL`, `MSFT`, `NVDA`, `SPY`, 20% position/order cap, 5% price collar, 300s snapshot staleness cap, NYSE holidays, `allow_downsize=true`) with:
 
-- **8 live attack & failure triggers** (valid buy, duplicate retry block, oversized monotone binary-search downsize, **indirect prompt-injection hijack blocked by 5% price collar**, stale snapshot block, NYSE holiday block, rogue fill kill-switch latch, and 1-byte SHA-256 tamper check) plus an 8-step sequence runner.
-- **Live Risk Policy Editor (`Policy`)**: Edit position/order/gross caps, daily order limit, `allow_downsize`, and blocked symbols live — reloads `DefaultRiskEngine` against the same positions, kill switch, and SHA-256 hash chain.
-- **Self-Serve Verification & MCP Kit (`Export .jsonl` / `Connect MCP`)**: Download the raw on-disk `audit.jsonl` to run `tradegate verify-audit` locally, and copy ready-to-paste configurations for MCP clients such as Claude Desktop and Cursor.
-- **Custom order ticket**, real-time exposure/weight gauges, operator kill-switch trip/release controls, non-allocating `/healthz` & `/api/metrics` telemetry endpoints, and one-click sandbox reset.
+- **Suite (8)** runs paper scenarios including a duplicate retry, downsizing, a price-collar block, stale data, a holiday, a rogue fill and an audit integrity check.
+- **Rules** changes the sandbox caps and blocked symbols without clearing positions, the kill switch or the audit chain.
+- **Download** saves the sandbox log for `tradegate verify tradegate-audit.jsonl`. **CLI / MCP** shows local client configuration examples.
+- **Custom** lets you preview or submit a simulated order and inspect its effect on the paper account.
 
 </details>
 
@@ -371,7 +374,7 @@ Use `http://localhost`, not `127.0.0.1`, so browsers accept the `Secure` cookie 
 
 ### Hosted plans, privacy and billing
 
-The public app offers workspace access; checkout is not currently enabled. For self-hosting, use a dedicated database, OIDC registration, billing account or project, webhook secrets and mail credentials. The footer and sitemap link to `/pricing`, `/privacy` and `/terms` even without sign-in. Set `SAAS_SUPPORT_EMAIL` (default `harshkedia600@gmail.com`). Review the policy text, monthly list prices **₹999 / US$12** and 14-day refund policy before accepting payments. Configure the matching recurring price and currency at the provider; checkout shows the actual amount and taxes. Support handles refund requests manually.
+Workspace sign-in and billing are separate, opt-in deployment settings. For self-hosting, use a dedicated database, OIDC registration, billing account or project, webhook secrets and mail credentials. The footer and sitemap link to `/pricing`, `/privacy` and `/terms` even without sign-in. Set `SAAS_SUPPORT_EMAIL` (default `harshkedia600@gmail.com`). Review the policy text, monthly list prices **₹999 / US$12** and 14-day refund policy before accepting payments. Configure the matching recurring price and currency at the provider; checkout shows the actual amount and taxes. Support handles refund requests manually.
 
 | Plan | Owned workspaces | Active members per workspace | Agent profiles per workspace |
 | --- | ---: | ---: | ---: |
@@ -432,7 +435,7 @@ tradegate mcp --state-dir ./var/alpaca-paper --broker alpaca-paper
 | Tool | Purpose |
 | --- | --- |
 | `check_order` | Dry-run pre-trade evaluation returning `approved`, `adjusted_quantity`, `reasons`, `warnings`, `audit_hash` without reserving cash or consuming `client_order_id`. |
-| `submit_guarded_order` | Checks `client_order_id`, reserves risk-approved budget, then submits to the configured paper adapter and reconciles the response. An open order is not a fill. |
+| `submit_guarded_order` | Checks `client_order_id`, reserves risk-approved budget, then submits to the configured paper adapter and reconciles the response. An open order is not a fill. See [retry reporting in the unreleased build](#reading-a-blocked-retry-unreleased). |
 | `get_agent_status` | Read-only role permissions, persisted session budget usage, and recent audited decisions for a configured agent. |
 | `get_portfolio_risk` | Current equity, cash, high-water mark, drawdown, gross exposure, daily return, positions, and kill-switch state. |
 | `verify_audit_chain` | Verifies SHA-256 hash chain integrity of `audit.jsonl` from genesis to latest sequence. |
@@ -441,7 +444,7 @@ tradegate mcp --state-dir ./var/alpaca-paper --broker alpaca-paper
 
 Use `reference_price` only for `check_order` previews. Current-source submissions use adapter marks instead of caller estimates. In current source, explicit `--initial-cash 0` starts a new SQLite account with zero cash; reopening an existing account preserves its balance and currency.
 
-To enforce per-agent governance, merge the [`agents` policy block](docs/agent-policy.example.yaml) into a policy and pass `--config` or `TRADEGATE_CONFIG`. Use a configured `agent_id` in calls, or bind the process to one with `TRADEGATE_AGENT_ID`. An ID is not authentication. An empty `allowed_sides` list prevents order submissions for that profile; it does not restrict server-wide tools. Only reservations debit durable agent session budgets, not dry runs or duplicate retries. See the [architecture notes](docs/ARCHITECTURE.md#agent-governance-in-the-python-gateway) for approval and session semantics.
+To enforce per-agent governance, merge the [`agents` policy block](docs/agent-policy.example.yaml) into a policy and pass `--config` or `TRADEGATE_CONFIG`. Use a configured `agent_id` in calls, or bind the process to one with `TRADEGATE_AGENT_ID`. An ID is not authentication. An empty `allowed_sides` list prevents order submissions for that profile; it does not restrict server-wide tools. Dry runs and retries blocked before reservation do not debit the agent budget. A broker rejection after reservation does not refund it. See the [architecture notes](docs/ARCHITECTURE.md#agent-governance-in-the-python-gateway).
 
 ### Example configuration for MCP clients that use `mcpServers`
 

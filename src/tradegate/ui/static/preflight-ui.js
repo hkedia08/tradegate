@@ -54,6 +54,10 @@
     let activeDraft = null;
     let activeSetup = null;
     let csvRead = 0;
+    // Trading Desk names exports holdings-<CUR>-<YYYY-MM-DD>.csv. The name is a hint only, applied while the
+    // loaded text is unchanged; it never sets the snapshot timestamp.
+    const DESK_FILE_NAME = /^holdings-(INR|USD)-(\d{4}-\d{2}-\d{2})(?: \(\d+\))?\.csv$/i;
+    let csvFileOrigin = null;
 
     function profileKey() {
       return agent.value && $("pfCurrency").value ? `${agent.value}:${$("pfCurrency").value}` : "";
@@ -387,7 +391,18 @@
         return;
       }
 
-      const parsed = PF.parseHoldingsCsv(text, currency || null);
+      let parsed = PF.parseHoldingsCsv(text, currency || null);
+      const origin = csvFileOrigin && csvFileOrigin.text === text ? csvFileOrigin : null;
+      if (origin && currency && currency !== origin.currency) {
+        parsed = {
+          ...parsed,
+          ok: false,
+          errors: [
+            ...parsed.errors,
+            `Currency conflict: the file name ${origin.name} indicates a ${origin.currency} Trading Desk export, but ${currency} is selected. Select ${origin.currency}, or paste the CSV if this file really holds ${currency} values.`,
+          ],
+        };
+      }
       pfState.csvResult = parsed;
 
       if (datalist) {
@@ -411,6 +426,9 @@
         diagEl.className = `pf-diag ${cls}`;
 
         const lines = [];
+        if (origin) {
+          lines.push(`<div id="pfCsvNameHint"><strong>File name:</strong> ${esc(origin.name)} suggests a ${esc(origin.currency)} export dated ${esc(origin.date)}. The name is not proof, and the snapshot timestamp is not set from it.</div>`);
+        }
         if (parsed.format) {
           lines.push(`<div><strong>Detected format:</strong> ${esc(parsed.format)} (${parsed.holdings.length} valid row${parsed.holdings.length === 1 ? "" : "s"})</div>`);
         }
@@ -786,6 +804,9 @@
       if (!file) return;
       const read = ++csvRead;
       ev.target.value = "";
+      // A replacement file never inherits the previous file's timestamp or name hint.
+      csvFileOrigin = null;
+      $("pfTimestamp").value = "";
       $("pfCsvText").value = "";
       refreshCsvPreview();
       markResultStale();
@@ -793,6 +814,11 @@
         const text = await file.text();
         if (read !== csvRead) return;
         $("pfCsvText").value = text;
+        const desk = DESK_FILE_NAME.exec(file.name);
+        // Compare against the textarea's normalized value (browsers turn CRLF into LF).
+        csvFileOrigin = desk
+          ? { text: $("pfCsvText").value, name: file.name, currency: desk[1].toUpperCase(), date: desk[2] }
+          : null;
         refreshCsvPreview();
         markResultStale();
         showToast(`Loaded ${file.name} locally in browser`);
@@ -1210,6 +1236,7 @@
       $("pfSellBtn").setAttribute("aria-pressed", "false");
       $("pfCurrency").value = "";
       $("pfTimestamp").value = "";
+      csvFileOrigin = null;
       $("pfCsvFile").value = "";
       $("pfCsvText").value = "";
       $("pfCash").value = "";

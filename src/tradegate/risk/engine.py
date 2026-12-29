@@ -15,7 +15,7 @@ import hashlib
 import secrets
 import threading
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, Inexact, localcontext
 from typing import Any
@@ -33,7 +33,7 @@ from tradegate.core.models import (
     Side,
     TradingMode,
 )
-from tradegate.core.quantity import Quantity, as_quantity, step_of
+from tradegate.core.quantity import Quantity, as_quantity, quantity_json, step_of
 
 from ._io import ProcessLock
 from .audit import RiskAuditLog, iter_audit_log, verify_records
@@ -84,6 +84,25 @@ def _fingerprint(account_id: str, order: Order) -> str:
         ]
     )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+ORIGINAL_ORDER_GUIDANCE = {
+    "FILLED": "The original order already filled. Do not submit it again.",
+    "NOT_FILLED": "Confirm against the order history before acting.",
+    "UNKNOWN": "Check the broker's order history for this client_order_id before acting. Do not submit it again.",
+}
+
+
+def original_order_summary(
+    client_order_id: str, outcome: str, evidence: str, detail: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    return {
+        "client_order_id": client_order_id,
+        "outcome": outcome,
+        "evidence": evidence,
+        "guidance": ORIGINAL_ORDER_GUIDANCE[outcome],
+        **(detail or {}),
+    }
 
 
 def _fill_key(fill: Fill) -> str:
@@ -493,7 +512,14 @@ class DefaultRiskEngine:
             source="reconciliation",
         )
 
-    def on_order_closed(self, client_order_id: str, status: OrderStatus = OrderStatus.CANCELLED) -> None:
+    def on_order_closed(
+        self,
+        client_order_id: str,
+        status: OrderStatus = OrderStatus.CANCELLED,
+        *,
+        outcome_confirmed: bool = True,
+    ) -> None:
+        """Release a reservation; pass ``outcome_confirmed=False`` when the broker outcome is not actually known."""
         if status not in TERMINAL_STATUSES:
             raise ValueError(f"{status.value} is not a terminal order status")
         with self._lock:
@@ -502,15 +528,97 @@ class DefaultRiskEngine:
             if found is None or not found[1].open:
                 return
             found[1].open = False
+            found[1].closed_status = status.value if outcome_confirmed else None
             debit = self.state.agent_orders.get(client_order_id)
             self._commit(
                 "order_closed",
                 {
                     "client_order_id": client_order_id,
                     "status": status.value,
+                    **({} if outcome_confirmed else {"outcome_confirmed": False}),
                     **({"agent_id": debit[0]} if debit else {}),
                 },
             )
+
+    def retry_assessment(self, account_id: str, order: Order, reasons: Sequence[str]) -> dict[str, Any]:
+        """Separate "this retry was blocked" from "what happened to the original order".
+
+        Uses only this engine's durable record for the same client_order_id in the same account. A blocked
+        retry, a new submit decision or ``submitted=False`` never describes the original order.
+        """
+        client_order_id = order.client_order_id
+        same_id = any(r.startswith("duplicate: client_order_id ") for r in reasons)
+        same_fingerprint = any(r.startswith("duplicate: identical order ") for r in reasons)
+        if not (same_id or same_fingerprint):
+            return {"retry_blocked": False, "original_order": None}
+        if same_id:
+            with self._lock:
+                original = self._original_outcome(account_id, order)
+        else:
+            original = original_order_summary(
+                client_order_id,
+                "UNKNOWN",
+                "Blocked as an identical order sent under a different client_order_id; that other order is not "
+                "used as evidence for this one.",
+            )
+        return {"retry_blocked": True, "original_order": original}
+
+    def _original_outcome(self, account_id: str, order: Order) -> dict[str, Any]:
+        client_order_id = order.client_order_id
+        acct = self.state.accounts.get(account_id)
+        record = acct.orders.get(client_order_id) if acct is not None else None
+        if record is None:
+            elsewhere = any(
+                client_order_id in a.orders for name, a in self.state.accounts.items() if name != account_id
+            )
+            evidence = (
+                "This client_order_id was approved under a different account; it is not used as evidence here."
+                if elsewhere
+                else "No matching order record is held for this account (it may be outside the retained history)."
+            )
+            return original_order_summary(client_order_id, "UNKNOWN", evidence)
+        detail = {
+            "symbol": record.symbol,
+            "side": record.side,
+            "approved_quantity": quantity_json(record.quantity),
+            "reconciled_filled_quantity": quantity_json(record.filled_quantity),
+        }
+        if (record.market, record.symbol, record.side) != (
+            order.instrument.market.value,
+            order.instrument.symbol,
+            order.side.value,
+        ):
+            return original_order_summary(
+                client_order_id,
+                "UNKNOWN",
+                "This client_order_id was first used for a different instrument or side, so that record is not "
+                "treated as this order's outcome.",
+                detail,
+            )
+        if record.fill_keys and record.filled_quantity >= record.quantity:
+            n = len(record.fill_keys)
+            return original_order_summary(
+                client_order_id,
+                "FILLED",
+                f"{n} reconciled broker fill{'s cover' if n != 1 else ' covers'} the full approved quantity.",
+                detail,
+            )
+        if record.filled_quantity > 0:
+            return original_order_summary(
+                client_order_id, "UNKNOWN", "Only part of the approved quantity has a reconciled fill.", detail
+            )
+        if not record.open and record.closed_status == OrderStatus.REJECTED.value and not record.fill_keys:
+            return original_order_summary(
+                client_order_id,
+                "NOT_FILLED",
+                "The broker explicitly rejected the original order and no fill was reconciled.",
+                detail,
+            )
+        if record.open:
+            evidence = "The original submission was never confirmed and no fill has been reconciled; it may still fill."
+        else:
+            evidence = "The original reservation closed without a confirmed broker rejection and no reconciled fill."
+        return original_order_summary(client_order_id, "UNKNOWN", evidence, detail)
 
     def revoke_sell_credit(self, client_order_id: str) -> None:
         """Mark a sell so it never funds buys under ``limits.credit_pending_sells``."""

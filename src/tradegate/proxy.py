@@ -660,6 +660,7 @@ class MCPProxy:
         requires_human_approval: bool = False,
         approval_token: str | None = None,
         latency_ms: float = 0.0,
+        retry: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         payload = {
             "error": code,
@@ -672,6 +673,7 @@ class MCPProxy:
             "reasons": list(reasons),
             "audit_hash": audit_hash,
             "latency_ms": round(latency_ms, 3),
+            **(retry or {}),
         }
         return {
             "jsonrpc": "2.0",
@@ -845,6 +847,7 @@ class MCPProxy:
                         requires_human_approval=decision.requires_human_approval,
                         approval_token=decision.approval_token,
                         latency_ms=latency_ms,
+                        retry=self.engine.retry_assessment(account.account_id, order, decision.reasons),
                     ),
                     None,
                 )
@@ -938,7 +941,8 @@ class MCPProxy:
                 else:
                     res_obj = reply.get("result")
                     if "error" in reply or (isinstance(res_obj, Mapping) and res_obj.get("isError")):
-                        self.engine.on_order_closed(coid, OrderStatus.REJECTED)
+                        # An upstream tool error is not proof the broker never accepted the order.
+                        self.engine.on_order_closed(coid, OrderStatus.REJECTED, outcome_confirmed=False)
                 _write_jsonrpc(client_out, reply)
                 continue
 
