@@ -359,7 +359,7 @@ def build_mcp_config_payload() -> dict[str, Any]:
         "tradegate doctor --config policy.yaml --verify\n"
         "tradegate demo\n"
         "\n"
-        "# Option B: From this source checkout (adds unreleased changes since 0.3.0)\n"
+        "# Option B: From this source checkout (may include changes newer than the latest release)\n"
         'pip install ".[mcp]"\n'
         "tradegate init --preset strict-sandbox\n"
         "tradegate doctor --config policy.yaml --verify"

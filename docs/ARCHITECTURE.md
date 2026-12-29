@@ -188,9 +188,9 @@ sequenceDiagram
     end
 ```
 
-### Retry evidence (unreleased)
+### Retry evidence (0.4.0 and later)
 
-`DefaultRiskEngine.retry_assessment` separates a duplicate block from the [original outcome](../README.md#reading-a-blocked-retry-unreleased). A retained record must match the account, `client_order_id`, market, symbol and side. A fingerprint match under a different ID, a broker duplicate error or an upstream tool error alone cannot establish a fill or rejection. The sandbox retry-storm scenario can use attempt 1's own result only when the block identifies that attempt.
+`DefaultRiskEngine.retry_assessment` separates a duplicate block from the [original outcome](../README.md#reading-a-blocked-retry-040-and-later). A retained record must match the account, `client_order_id`, market, symbol and side. A fingerprint match under a different ID, a broker duplicate error or an upstream tool error alone cannot establish a fill or rejection. The sandbox retry-storm scenario can use attempt 1's own result only when the block identifies that attempt.
 
 ---
 

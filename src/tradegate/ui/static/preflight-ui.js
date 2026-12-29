@@ -548,14 +548,30 @@
       } else if (agent.value) {
         governance = '<strong>Agent simulation: not evaluated. No budget used.</strong>';
       }
+      const fresh = res.freshness;
+      const freshnessBlocksPass =
+        fresh &&
+        (["DATE_CONFLICT", "STALE", "FUTURE", "INVALID"].includes(fresh.status) ||
+          (fresh.status === "UNVERIFIED" && Boolean(fresh.fileNameDate)));
+      if (vCls === "ok" && freshnessBlocksPass) vCls = "warn";
+      let freshnessNote = "";
+      if (fresh && fresh.status !== "FRESH") {
+        const dates = fresh.status === "DATE_CONFLICT"
+          ? `<div class="pf-date-pair"><span>File name date: <strong>${esc(fresh.fileNameDate)}</strong></span> <span>Snapshot timestamp date: <strong>${esc(fresh.timestampDate)}</strong></span></div>`
+          : "";
+        freshnessNote = `<div class="pf-freshness-note" id="pfFreshnessNote" data-freshness="${esc(fresh.status)}" role="note">
+          ${fresh.status === "DATE_CONFLICT" ? "" : `<strong>Snapshot ${esc(fresh.status.toLowerCase())}:</strong> `}${esc(fresh.message)}${dates}
+        </div>`;
+      }
       const parts = [
-        `<div class="pf-verdict-box ${vCls}" id="pfVerdictBox" data-status="${esc(res.status)}" tabindex="-1">
+        `<div class="pf-verdict-box ${vCls}" id="pfVerdictBox" data-status="${esc(res.status)}" data-freshness="${esc(fresh ? fresh.status : "")}" tabindex="-1">
           ${governance}
           <div class="pf-verdict-head">
             <span class="pf-verdict-title">${agent.value ? "Portfolio: " : ""}${esc(res.verdictLabel)}</span>
             <span class="pf-verdict-tag">INFORMATIONAL · NOT ENFORCED</span>
           </div>
           <div class="pf-verdict-note">${esc(vNote)}</div>
+          ${freshnessNote}
           ${recoveryHtml}
         </div>`,
       ];
@@ -1191,10 +1207,14 @@
         quantity: $("pfQty").value,
         price: $("pfPrice").value,
       };
+      const csvText = $("pfCsvText").value;
+      // The file name date is a hint only while the recognized Desk export is unchanged; it never sets the timestamp.
+      const deskOrigin = csvFileOrigin && csvFileOrigin.text === csvText ? csvFileOrigin : null;
       const result = PF.evaluatePreflight({
         currency: $("pfCurrency").value,
         snapshotTimestamp: $("pfTimestamp").value,
-        csvText: $("pfCsvText").value,
+        fileNameDate: deskOrigin ? deskOrigin.date : null,
+        csvText,
         csvResult: pfState.csvResult,
         availableCash: $("pfCash").value,
         feeBps: $("pfFeeBps").value,

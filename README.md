@@ -18,10 +18,10 @@ Choose a file or [paste the sample CSV](#read-only-cash-equity-order-preflight),
 
 ## Local paper quickstart
 
-For the published release, use **Python 3.12+** in a fresh virtual environment and an empty directory. These commands use an isolated SQLite paper account.
+For an installed release, use **Python 3.12+** in a fresh virtual environment and an empty directory. These commands use an isolated SQLite paper account and work with 0.3.0 and later.
 
 ```bash
-python -m pip install "tradegate-firewall==0.3.0"
+python -m pip install --upgrade tradegate-firewall
 tradegate init --preset strict-sandbox
 tradegate doctor --config policy.yaml --verify
 tradegate demo --keep-dir demo
@@ -34,13 +34,13 @@ To open the local web app, run `tradegate ui` (default: `http://127.0.0.1:8790/`
 
 ### Published package, source and hosted app
 
-- **[PyPI 0.3.0](https://pypi.org/project/tradegate-firewall/0.3.0/) / [GitHub v0.3.0](https://github.com/hkedia08/tradegate/releases/tag/v0.3.0):** Includes Order Preflight, Paper Sandbox, `doctor --verify`, the stdio proxy and the seven-tool local MCP server (install the `mcp` extra). It does not include the `saas` extra or `tradegate saas`.
-- **Source since v0.3.0 (0.4.0 pre-release, not published):** The repository's version is `0.4.0`, but no 0.4.0 package, tag or release exists yet; `pip install tradegate-firewall` still installs 0.3.0. From the repository root, `python -m pip install .` includes stricter CSV checks and `tradegate export-preflight`. Use `python -m pip install ".[saas]"` for Team Workspaces with your own OIDC provider and database.
+- **[PyPI](https://pypi.org/project/tradegate-firewall/) / [GitHub releases](https://github.com/hkedia08/tradegate/releases):** Releases since 0.3.0 include Order Preflight, Paper Sandbox, `doctor --verify`, the stdio proxy and the seven-tool local MCP server (install the `mcp` extra). Run `python -m pip show tradegate-firewall` to see which version you have. 0.3.0 does not include the `saas` extra or `tradegate saas`.
+- **Version 0.4.0:** Adds retry results with the original-order outcome, stricter CSV checks, Trading Desk file name currency and date checks, and `tradegate export-preflight`. A version is available only once it appears on PyPI or the [releases page](https://github.com/hkedia08/tradegate/releases). From the repository root, `python -m pip install .` installs the current source. Use `python -m pip install ".[saas]"` for Team Workspaces with your own OIDC provider and database.
 - **[Hosted app](https://hkedia08-tradegate.hf.space/):** The Hugging Face Space opens on browser preflight with sign-in off. Its [MCP setup kit](https://hkedia08-tradegate.hf.space/api/mcp-config) generates local configuration, not a remote MCP server. The separate Azure workspace can run a different version. [Check the build](#interactive-web-ui) before relying on a source change on either host.
 
-### Reading a blocked retry (unreleased)
+### Reading a blocked retry (0.4.0 and later)
 
-The separate retry and original-order results are **not in v0.3.0 or the unpatched `6c6df210` source**. From a checkout with the retry change, run `python -m pip install .` and `tradegate ui`. In a fresh **Paper Sandbox → Suite (8)**, choose **Normal Buy Order**, then **Double-Click / Retry Bug**. The first order fills 50 AAPL shares. **Retry blocked** means this attempt added no fill; it did not cancel the original. On the first screen, **Try a bot retry example** runs a similar paper-only retry storm when you click it; it needs no CSV or sign-in.
+The separate retry and original-order results require **0.4.0 or later**; 0.3.0 does not show them. Run `tradegate ui`. In a fresh **Paper Sandbox → Suite (8)**, choose **Normal Buy Order**, then **Double-Click / Retry Bug**. The first order fills 50 AAPL shares. **Retry blocked** means this attempt added no fill; it did not cancel the original. On the first screen, **Try a bot retry example** runs a similar paper-only retry storm when you click it; it needs no CSV or sign-in.
 
 When `submit_guarded_order` returns `retry_blocked: true`, check `original_order.outcome` and the accompanying `evidence` and `guidance`:
 
@@ -64,9 +64,9 @@ AAPL,2,180.00,200.00
 Choose USD, enter `500` cash and check a buy of `1` AAPL at `200`. With fees blank, remaining cash is **$300.00**. With no custom limits, there is no pass verdict. Set **Max Single-Position (%)** to `66` and run again: AAPL would be **66.67%** of the portfolio (`$600` of `$900`), above the cap.
 
 > [!WARNING]
-> PyPI 0.3.0 and older hosted builds can accept shifted columns, ambiguous price headers or overlong numbers and give misleading results. For those safeguards, use current source or a [verified deployment](#interactive-web-ui). Quote grouped numbers such as `"1,234.50"`.
+> 0.3.0 and older hosted builds can accept shifted columns, ambiguous price headers or overlong numbers and give misleading results. For those safeguards, use 0.4.0 or later, current source or a [verified deployment](#interactive-web-ui). Quote grouped numbers such as `"1,234.50"`.
 
-For an offline copy, run `tradegate export-preflight -o tradegate-preflight.html` from a current-source install. Add `--revision $(git rev-parse HEAD)` to record the source commit. The command creates a new file without overwriting one and prints its SHA-256. Open the file directly in a browser: it embeds the preflight engine, controller and styles, blocks network requests and omits AI, accounts and the sandbox. The banner shows the version, revision if recorded, and engine hashes. Use **Clear All** to erase inputs.
+For an offline copy, run `tradegate export-preflight -o tradegate-preflight.html` from 0.4.0 or later. Add `--revision $(git rev-parse HEAD)` to record the source commit. The command creates a new file without overwriting one and prints its SHA-256. Open the file directly in a browser: it embeds the preflight engine, controller and styles, blocks network requests and omits AI, accounts and the sandbox. The banner shows the version, revision if recorded, and engine hashes. Use **Clear All** to erase inputs.
 
 ![TradeGate — Read-Only In-Browser Order Risk Preflight](docs/assets/tradegate-preflight.png)
 
@@ -74,6 +74,7 @@ For an offline copy, run `tradegate export-preflight -o tradegate-preflight.html
 <summary>CSV formats, privacy, risk assistant and simulated agents</summary>
 
 - **Bring your real holdings CSV:** supports Trading Desk canonical headers (`symbol,quantity,average_price,last_price`) and Zerodha Kite exports (`Instrument,Qty.,Avg. cost,LTP`).
+- **Trading Desk file names are hints, not proof:** while an unchanged `holdings-INR-YYYY-MM-DD.csv` or `holdings-USD-YYYY-MM-DD.csv` file is loaded, choosing the other currency blocks the check. The file name never fills in the snapshot timestamp; without one, the result says freshness is unverified and is not shown green. If you enter a timestamp on a different local calendar date, the result shows both dates beside the verdict, labels them conflicting and never shows a green all-clear; re-export from the Trading Desk or correct the timestamp. Renamed, edited or pasted CSVs skip these name checks.
 - **Private in-browser preflight:** holdings, cash balances, and proposed orders stay in browser memory; preflight does not persist them in Web Storage or cookies. Local rules and on-device drafting keep your goal here, too. Only the separate opt-in server AI drafting action, when operator-configured, sends your entered goal text and snapshot currency to the server and its model provider.
 - **Explicit currency & zero invented inputs:** choose `INR` or `USD` per snapshot and supply your own available cash, optional risk limits, and proposed trade price/quantity.
 - **Exact limit comparisons:** preflight compares plain decimals (up to 32 digits on each side of the decimal point) before rounding for display. Quote grouped values such as `"1,234.50"` in CSVs. In current source, rows with shifted columns, ambiguous price/quantity headers or malformed quotes block evaluation (see the warning above for older builds).
@@ -435,7 +436,7 @@ tradegate mcp --state-dir ./var/alpaca-paper --broker alpaca-paper
 | Tool | Purpose |
 | --- | --- |
 | `check_order` | Dry-run pre-trade evaluation returning `approved`, `adjusted_quantity`, `reasons`, `warnings`, `audit_hash` without reserving cash or consuming `client_order_id`. |
-| `submit_guarded_order` | Checks `client_order_id`, reserves risk-approved budget, then submits to the configured paper adapter and reconciles the response. An open order is not a fill. See [retry reporting in the unreleased build](#reading-a-blocked-retry-unreleased). |
+| `submit_guarded_order` | Checks `client_order_id`, reserves risk-approved budget, then submits to the configured paper adapter and reconciles the response. An open order is not a fill. See [retry reporting in 0.4.0 and later](#reading-a-blocked-retry-040-and-later). |
 | `get_agent_status` | Read-only role permissions, persisted session budget usage, and recent audited decisions for a configured agent. |
 | `get_portfolio_risk` | Current equity, cash, high-water mark, drawdown, gross exposure, daily return, positions, and kill-switch state. |
 | `verify_audit_chain` | Verifies SHA-256 hash chain integrity of `audit.jsonl` from genesis to latest sequence. |

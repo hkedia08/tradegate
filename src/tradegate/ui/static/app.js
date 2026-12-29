@@ -1235,7 +1235,7 @@
         "tradegate doctor --config policy.yaml --verify",
         "tradegate demo",
         "",
-        "# Option B: From this source checkout (adds unreleased changes since 0.3.0)",
+        "# Option B: From this source checkout (may include changes newer than the latest release)",
         'pip install ".[mcp]"',
         `tradegate init --preset ${presetId}`,
         "tradegate doctor --config policy.yaml --verify",
@@ -1255,7 +1255,7 @@
     }
     if ($("mcpCliCode")) {
       $("mcpCliCode").textContent = [
-        "# 1. Install TradeGate 0.3.0+ (or `pip install .` from source for unreleased changes)",
+        "# 1. Install TradeGate 0.3.0+ (or `pip install .` from a source checkout)",
         'pip install "tradegate-firewall>=0.3.0"',
         "",
         `# 2. Generate curated paper policy.yaml (${presetId})`,

@@ -1239,6 +1239,74 @@ def test_desk_file_name_never_sets_timestamp_or_overrides_currency(governance_pa
     assert "Currency conflict" not in diag.inner_text()
 
 
+def test_desk_file_date_conflict_is_flagged_beside_the_verdict(governance_page: Any) -> None:
+    page = governance_page
+    pw_expect = pytest.importorskip("playwright.sync_api").expect
+    verdict = page.locator("#pfVerdictBox")
+    note = page.locator("#pfVerdictBox #pfFreshnessNote")
+    crlf = b"symbol,quantity,average_price,last_price\r\nSYNA,3,1500.25,1600.5\r\nSYNB,2,2500,2400\r\n"
+    # The browser's own local "now", so the matching-date control stays fresh in any time zone.
+    today, recent = page.evaluate("""() => {
+        const d = new Date(Date.now() - 60000), p = (n) => String(n).padStart(2, "0");
+        const day = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+        return [day, `${day}T${p(d.getHours())}:${p(d.getMinutes())}`];
+    }""")
+    page.click("#pfLimitsDetails summary")
+    page.fill("#pfLimPosPct", "90")
+    page.fill("#pfSymbol", "SYNA")
+    page.fill("#pfPrice", "1600.5")
+    page.fill("#pfQty", "1")
+
+    def run(name: str, currency: str, timestamp: str, buffer: bytes = crlf) -> None:
+        page.set_input_files("#pfCsvFile", {"name": name, "mimeType": "text/csv", "buffer": buffer})
+        pw_expect(page.locator("#pfCsvText")).to_have_value(re.compile("SYNB"))
+        page.select_option("#pfCurrency", currency)
+        page.fill("#pfTimestamp", timestamp)
+        page.press("#pfQty", "Enter")
+
+    for currency in ("INR", "USD"):
+        run(f"holdings-{currency}-2026-12-20.csv", currency, "2026-12-30T00:31")
+        assert verdict.get_attribute("data-status") == "WITHIN_LIMITS"
+        assert verdict.get_attribute("data-freshness") == "DATE_CONFLICT"
+        assert "ok" not in (verdict.get_attribute("class") or "").split()
+        assert "SNAPSHOT DATES CONFLICT" in page.inner_text("#pfVerdictBox .pf-verdict-title")
+        text = note.inner_text()
+        assert "File name date: 2026-12-20" in text and "Snapshot timestamp date: 2026-12-30" in text
+        assert "Re-export" in text
+        box = note.bounding_box()
+        assert box and box["x"] >= 0 and box["x"] + box["width"] <= page.viewport_size["width"]
+
+    # Breaches keep precedence; the date note still sits beside the verdict.
+    page.fill("#pfLimPosPct", "10")
+    page.press("#pfQty", "Enter")
+    assert verdict.get_attribute("data-status") == "BREACH"
+    assert "2026-12-20" in note.inner_text()
+    page.fill("#pfLimPosPct", "90")
+
+    # Missing timestamp: unverified, the file date is quoted as a hint and never applied.
+    run("holdings-INR-2026-12-20 (1).csv", "INR", "")
+    assert verdict.get_attribute("data-freshness") == "UNVERIFIED"
+    assert "ok" not in (verdict.get_attribute("class") or "").split()
+    assert "2026-12-20, which is not proof" in note.inner_text()
+    assert page.input_value("#pfTimestamp") == ""
+
+    # Matching dates with a recent timestamp: unchanged green result and no extra note.
+    run(f"holdings-INR-{today}.csv", "INR", recent)
+    assert verdict.get_attribute("data-freshness") == "FRESH"
+    assert "ok" in (verdict.get_attribute("class") or "").split()
+    assert note.count() == 0
+
+    # Renamed and edited files carry no file-name date.
+    run("my-holdings.csv", "INR", recent)
+    assert verdict.get_attribute("data-freshness") == "FRESH"
+    run("holdings-INR-2026-12-20.csv", "INR", recent)
+    assert verdict.get_attribute("data-freshness") == "DATE_CONFLICT"
+    page.fill("#pfCsvText", page.input_value("#pfCsvText") + "SYNC,1,1,1\n")
+    page.press("#pfQty", "Enter")
+    assert verdict.get_attribute("data-freshness") == "FRESH"
+    assert note.count() == 0
+
+
 @pytest.mark.parametrize("width", [390, 1366])
 def test_accessible_mode_navigation(ui_server: tuple[str, Path], width: int) -> None:
     playwright = pytest.importorskip("playwright.sync_api")
@@ -2339,6 +2407,66 @@ console.log("PREFLIGHT_REGRESSION_OK");
     proc = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)  # noqa: S603
     assert proc.returncode == 0, f"Node regression failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "PREFLIGHT_REGRESSION_OK" in proc.stdout
+
+
+@pytest.mark.parametrize("tz", ["Asia/Kolkata", "America/Los_Angeles"])
+def test_preflight_flags_file_name_date_conflicts_beside_verdict(tz: str) -> None:
+    import os
+    import shutil
+    import subprocess
+
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node not available in PATH")
+    preflight_path = resources.files("tradegate.ui").joinpath("static", "preflight.js")
+    script = f"""
+const assert = require("assert");
+const pf = require({json.dumps(str(preflight_path))});
+const now = new Date(2026, 11, 30, 0, 40).getTime();
+const base = {{ currency: "INR", availableCash: "10000", nowMs: now,
+  csvText: "symbol,quantity,average_price,last_price\\nSYNA,3,1500.25,1600.5\\nSYNB,2,2500,2400\\n",
+  limits: {{ maxPositionWeightPct: "90" }}, trade: {{ side: "BUY", symbol: "SYNA", quantity: "1", price: "1600.5" }} }};
+
+// Old Desk export with a newer manual timestamp: never a silent FRESH all-clear.
+const old = pf.evaluatePreflight({{ ...base, fileNameDate: "2026-12-20", snapshotTimestamp: "2026-12-30T00:31" }});
+assert.strictEqual(old.status, "WITHIN_LIMITS");
+assert.strictEqual(old.freshness.status, "DATE_CONFLICT");
+assert.deepStrictEqual([old.freshness.fileNameDate, old.freshness.timestampDate], ["2026-12-20", "2026-12-30"]);
+assert.match(old.verdictLabel, /SNAPSHOT DATES CONFLICT/);
+assert.ok(old.warnings.some((w) => w.includes("2026-12-20") && w.includes("2026-12-30") && w.includes("Re-export")));
+
+// Local calendar date of the datetime-local value, never its UTC date.
+const same = pf.evaluatePreflight({{ ...base, fileNameDate: "2026-12-30", snapshotTimestamp: "2026-12-30T00:31" }});
+assert.strictEqual(same.freshness.status, "FRESH");
+assert.strictEqual(same.verdictLabel, "WITHIN USER LIMITS (INFORMATIONAL)");
+const local = new Date(2026, 11, 30, 0, 31);
+const instant = pf.evaluateFreshness(local.toISOString(), now, "2026-12-30");
+assert.strictEqual(instant.status, "FRESH", JSON.stringify(instant));
+
+// No file date (renamed or pasted CSV): unchanged behaviour.
+const noDate = pf.evaluatePreflight({{ ...base, snapshotTimestamp: "2026-12-30T00:31" }});
+assert.strictEqual(noDate.freshness.status, "FRESH");
+assert.strictEqual(pf.evaluateFreshness("2026-12-30T00:31", now, "not-a-date").status, "FRESH");
+
+// A missing timestamp never borrows the file date.
+const missing = pf.evaluatePreflight({{ ...base, fileNameDate: "2026-12-20", snapshotTimestamp: "" }});
+assert.strictEqual(missing.freshness.status, "UNVERIFIED");
+assert.match(missing.freshness.message, /2026-12-20, which is not proof and was not used/);
+
+// Stale same-date snapshot is labelled stale; a real breach keeps precedence over the date note.
+const stale = pf.evaluatePreflight({{ ...base, fileNameDate: "2026-12-20", snapshotTimestamp: "2026-12-20T09:00" }});
+assert.strictEqual(stale.freshness.status, "STALE");
+assert.match(stale.verdictLabel, /STALE SNAPSHOT/);
+const breach = pf.evaluatePreflight({{ ...base, limits: {{ maxPositionWeightPct: "10" }},
+  fileNameDate: "2026-12-20", snapshotTimestamp: "2026-12-30T00:31" }});
+assert.strictEqual(breach.status, "BREACH");
+assert.strictEqual(breach.freshness.status, "DATE_CONFLICT");
+console.log("DATE_CONFLICT_OK");
+"""
+    env = {**os.environ, "TZ": tz}
+    proc = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False, env=env)  # noqa: S603
+    assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "DATE_CONFLICT_OK" in proc.stdout
 
 
 def test_deploy_check_detects_stale_assets_and_revision(ui_server: tuple[str, Path]) -> None:

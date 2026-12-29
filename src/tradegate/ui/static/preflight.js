@@ -684,13 +684,27 @@
     return { name: policy.name, status, explanation, reasons, debit: reasons.length ? 0 : charge };
   }
 
-  function evaluateFreshness(snapshotTimestamp, nowMs) {
+  // Calendar date the user entered, in their own time zone. A datetime-local value is read as written
+  // ("2026-12-30T00:31" -> "2026-12-30") so it never rolls over through UTC.
+  function snapshotLocalDate(raw, parsedMs) {
+    const written = /^(\d{4}-\d{2}-\d{2})(?:[T ]|$)/.exec(raw);
+    if (written && !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw)) return written[1];
+    const d = new Date(parsedMs);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  function evaluateFreshness(snapshotTimestamp, nowMs, fileNameDate) {
     const raw = String(snapshotTimestamp ?? "").trim();
+    const fileDate = /^\d{4}-\d{2}-\d{2}$/.test(String(fileNameDate ?? "")) ? fileNameDate : null;
     if (!raw) {
       return {
         status: "UNVERIFIED",
         ageMinutes: null,
-        message: "Snapshot timestamp not provided — holdings and LTP prices may be stale.",
+        fileNameDate: fileDate,
+        message: fileDate
+          ? `Snapshot timestamp not provided. The file name suggests an export dated ${fileDate}, which is not proof and was not used. Enter when this file was exported to check freshness.`
+          : "Snapshot timestamp not provided — holdings and LTP prices may be stale.",
       };
     }
     const parsed = Date.parse(raw);
@@ -699,6 +713,16 @@
         status: "INVALID",
         ageMinutes: null,
         message: `Snapshot timestamp "${raw}" could not be parsed.`,
+      };
+    }
+    const timestampDate = snapshotLocalDate(raw, parsed);
+    if (fileDate && timestampDate !== fileDate) {
+      return {
+        status: "DATE_CONFLICT",
+        ageMinutes: null,
+        fileNameDate: fileDate,
+        timestampDate,
+        message: `Dates conflict: the file name says ${fileDate}, but the snapshot timestamp is ${timestampDate}. Freshness is not verified. Re-export current holdings from the Trading Desk, or set the timestamp to when this file was actually exported.`,
       };
     }
     const refNow = Number.isFinite(nowMs) ? nowMs : Date.now();
@@ -847,7 +871,7 @@
       if (!lp.ok) blockers.push(lp.error);
     }
 
-    const freshness = evaluateFreshness(input?.snapshotTimestamp, input?.nowMs);
+    const freshness = evaluateFreshness(input?.snapshotTimestamp, input?.nowMs, input?.fileNameDate);
     if (freshness.status !== "FRESH") {
       warnings.push(freshness.message);
     }
@@ -1288,7 +1312,12 @@
       verdictLabel = "EXPOSURE COMPUTED — NO CUSTOM LIMITS SET (INFORMATIONAL)";
     } else {
       status = "WITHIN_LIMITS";
-      verdictLabel = "WITHIN USER LIMITS (INFORMATIONAL)";
+      verdictLabel =
+        freshness.status === "DATE_CONFLICT"
+          ? "WITHIN USER LIMITS — SNAPSHOT DATES CONFLICT (INFORMATIONAL)"
+          : freshness.status === "STALE"
+            ? "WITHIN USER LIMITS — STALE SNAPSHOT (INFORMATIONAL)"
+            : "WITHIN USER LIMITS (INFORMATIONAL)";
     }
 
     const feeAssumption =
