@@ -15,7 +15,15 @@ REQUIRED_VARS = (
     "SAAS_PUBLIC_ORIGIN",
     "SAAS_DATABASE_URL",
 )
+_IDENTITY_PINS = {
+    "SAAS_EXPECTED_OIDC_ISSUER": "SAAS_OIDC_ISSUER",
+    "SAAS_EXPECTED_OIDC_CLIENT_ID": "SAAS_OIDC_CLIENT_ID",
+}
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+class WorkspaceConfigError(ValueError):
+    """A pinned workspace must not start as a guest deployment."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,22 +97,32 @@ def load_saas_config(env: Mapping[str, str] | None = None) -> tuple[SaasConfig |
     Problems only ever name variables, never their values, so they are safe to log.
     """
     source = os.environ if env is None else env
+    pinned = any(key in source for key in _IDENTITY_PINS)
     if source.get("SAAS_ENABLED", "").strip() != "1":
+        if pinned:
+            return None, ["SAAS_ENABLED must be 1 when OIDC identity is pinned"]
         return None, []
     values = {name: source.get(name, "").strip() for name in REQUIRED_VARS}
-    missing = [name for name, value in values.items() if not value]
-    if missing:
-        return None, [f"missing {name}" for name in missing]
-    problems: list[str] = []
+    problems = [f"missing {name}" for name, value in values.items() if not value]
+    if pinned:
+        for expected, actual in _IDENTITY_PINS.items():
+            pin = source.get(expected, "")
+            if not pin.strip():
+                problems.append(f"missing {expected}")
+            # Check the original and effective values: trimming must not hide identity drift.
+            elif pin != source.get(actual) or pin != values[actual]:
+                problems.append(f"{actual} must match {expected} exactly")
+    if problems:
+        return None, problems
     issuer = origin = database_url = ""
     try:
         issuer = _validate_issuer(values["SAAS_OIDC_ISSUER"])
     except ValueError as exc:
-        problems.append(str(exc))
+        problems.append("invalid SAAS_OIDC_ISSUER" if pinned else str(exc))
     try:
         origin = normalize_origin(values["SAAS_PUBLIC_ORIGIN"])
     except ValueError as exc:
-        problems.append(str(exc))
+        problems.append("invalid SAAS_PUBLIC_ORIGIN" if pinned else str(exc))
     try:
         database_url = validate_database_url(values["SAAS_DATABASE_URL"])
     except ValueError as exc:
@@ -121,3 +139,13 @@ def load_saas_config(env: Mapping[str, str] | None = None) -> tuple[SaasConfig |
         ),
         [],
     )
+
+
+def pinned_workspace_config(source: Mapping[str, str]) -> SaasConfig | None:
+    """Validate the full account configuration before opening a pinned workspace database."""
+    if not any(key in source for key in _IDENTITY_PINS):
+        return None
+    config, problems = load_saas_config(source)
+    if config is None:
+        raise WorkspaceConfigError("Workspace identity check failed: " + "; ".join(problems))
+    return config

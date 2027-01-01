@@ -2,7 +2,7 @@
 
 Usage::
 
-    python -m tradegate.deploy_check --url https://example.test [--expect-revision <40-hex git SHA>]
+    python -m tradegate.deploy_check --url https://example.test [--expect-revision <git SHA>] [--expect-workspace]
 
 Only GET requests are issued. The check fails when the deployed browser assets, the MCP
 setup kit's tool list, the package version or the reported revision differ from this package.
@@ -14,6 +14,7 @@ import argparse
 import json
 import sys
 from collections.abc import Callable
+from http.client import HTTPException
 from typing import Any
 from urllib.request import Request, urlopen
 
@@ -31,7 +32,11 @@ def _default_fetch(url: str) -> bytes:
 
 
 def check_deployment(
-    base_url: str, expected_revision: str | None = None, fetch: Fetch = _default_fetch
+    base_url: str,
+    expected_revision: str | None = None,
+    fetch: Fetch = _default_fetch,
+    *,
+    expect_workspace: bool = False,
 ) -> dict[str, Any]:
     """Compare a deployment with this package; ``problems`` is empty only when it serves this source."""
     base = base_url.rstrip("/")
@@ -64,6 +69,19 @@ def check_deployment(
     if tools != expected_tools:
         problems.append(f"MCP setup kit tools {tools!r} != source {expected_tools!r}")
 
+    if expect_workspace:
+        try:
+            account = json.loads(fetch(base + "/api/account"))
+        except (HTTPException, OSError, ValueError):
+            problems.append("/api/account unavailable or invalid JSON")
+        else:
+            if (
+                not isinstance(account, dict)
+                or account.get("enabled") is not True
+                or account.get("authenticated") is not False
+            ):
+                problems.append("/api/account must report enabled=true and authenticated=false for a workspace")
+
     return {
         "url": base,
         "ok": not problems,
@@ -77,10 +95,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Check that a TradeGate deployment serves this package's source.")
     parser.add_argument("--url", required=True, help="Deployment base URL, e.g. https://example.test")
     parser.add_argument("--expect-revision", help="Full 40-character git SHA the deployment must report.")
+    parser.add_argument("--expect-workspace", action="store_true", help="Require enabled sign-in for Team Workspaces.")
     args = parser.parse_args(argv)
     if args.expect_revision is not None and not REVISION_RE.fullmatch(args.expect_revision.lower()):
         parser.error("--expect-revision must be a full 40-character git SHA")
-    report = check_deployment(args.url, args.expect_revision)
+    report = check_deployment(args.url, args.expect_revision, expect_workspace=args.expect_workspace)
     print(json.dumps(report, indent=2))
     return 0 if report["ok"] else 1
 

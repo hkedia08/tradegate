@@ -2494,6 +2494,58 @@ def test_deploy_check_detects_stale_assets_and_revision(ui_server: tuple[str, Pa
     assert deploy_check.main(["--url", base_url]) == 0
 
 
+def test_deploy_check_workspace_contract(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from io import BytesIO
+
+    from tradegate import deploy_check
+    from tradegate.ui import build_info
+    from tradegate.ui.policy import build_mcp_config_payload
+
+    static = resources.files("tradegate.ui").joinpath("static")
+    replies = {route: static.joinpath(name).read_bytes() for route, name in build_info.CHECKED_ASSETS.items()}
+    build = build_info.build_info({route: ("", body) for route, body in replies.items()})
+    replies["/healthz"] = json.dumps({"ok": True, "build": build}).encode()
+    tools = build_mcp_config_payload()["tools"]
+    replies["/api/mcp-config"] = json.dumps({"tools": tools}).encode()
+
+    def respond(request: urllib.request.Request, *, timeout: int) -> BytesIO:
+        assert request.get_method() == "GET"
+        if request.selector not in replies:
+            raise urllib.error.URLError("missing endpoint")
+        return BytesIO(replies[request.selector])
+
+    monkeypatch.setattr(deploy_check, "urlopen", respond)
+
+    def check(*flags: str) -> list[str]:
+        code = deploy_check.main(["--url", "https://app.example", *flags])
+        output = capsys.readouterr().out
+        assert "private" not in output
+        report = json.loads(output)
+        assert report["ok"] is (not report["problems"])
+        assert code == int(bool(report["problems"]))
+        return report["problems"]
+
+    assert not check()  # A guest deployment need not expose /api/account.
+    assert "/api/account" in check("--expect-workspace")[0]
+    for body in (
+        b"not JSON",
+        b"[]",
+        b'{"enabled":false,"authenticated":false}',
+        b'{"enabled":1,"authenticated":false}',
+        b'{"enabled":true}',
+        b'{"enabled":true,"authenticated":true,"csrf_token":"private"}',
+    ):
+        replies["/api/account"] = body
+        assert "/api/account" in check("--expect-workspace")[0]
+
+    replies["/api/account"] = b'{"enabled":true,"authenticated":false,"login_url":"/auth/login"}'
+    assert not check("--expect-workspace")
+    legacy = [tool for tool in tools if tool != "get_agent_status"]
+    for stale in (legacy, [*legacy, "different_tool"]):
+        replies["/api/mcp-config"] = json.dumps({"tools": stale}).encode()
+        assert "MCP setup kit tools" in check("--expect-workspace")[0]
+
+
 def test_build_revision_accepts_only_full_git_sha(monkeypatch: pytest.MonkeyPatch) -> None:
     from tradegate.ui import build_info
 

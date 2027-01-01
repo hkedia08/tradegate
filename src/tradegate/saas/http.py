@@ -16,7 +16,7 @@ from http.cookies import CookieError, SimpleCookie
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlsplit
 
-from .config import SaasConfig, load_saas_config
+from .config import SaasConfig, WorkspaceConfigError, load_saas_config, pinned_workspace_config
 from .errors import AuthRequiredError, ForbiddenError, OIDCError, Principal, SaasError
 
 if TYPE_CHECKING:
@@ -167,6 +167,11 @@ class SaasService:
         clock: Callable[[], float] = time.time,
         env: Mapping[str, str] | None = None,
     ) -> SaasService:
+        source = os.environ if env is None else env
+        pinned = pinned_workspace_config(source)
+        if pinned is not None and config != pinned:
+            raise WorkspaceConfigError("Supplied workspace configuration differs from the pinned environment")
+
         from .billing import Billing, BillingConfig
         from .db import create_db_engine, migrate
         from .email import EmailConfig, Mailer
@@ -175,7 +180,6 @@ class SaasService:
 
         engine = create_db_engine(config.database_url)
         migrate(engine)
-        source = os.environ if env is None else env
         billing = Billing(engine, BillingConfig.load(source), config.public_origin, clock=clock, transport=transport)
         email = EmailConfig.load(source)
         mailer = Mailer(email, transport=transport, clock=clock) if email else None
@@ -186,18 +190,24 @@ class SaasService:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> SaasService | None:
-        config, problems = load_saas_config(env)
+        source = os.environ if env is None else env
+        pinned = pinned_workspace_config(source)
+        config, problems = (pinned, []) if pinned is not None else load_saas_config(source)
         if problems:
             logger.warning("Sign-in stays disabled; configuration problems: %s", "; ".join(problems))
             return None
         if config is None:
             return None
         try:
-            return cls.create(config, env=env)
+            return cls.create(config, env=source)
         except ImportError:
+            if pinned is not None:
+                raise WorkspaceConfigError("Pinned workspaces require the tradegate-firewall[saas] extra") from None
             logger.warning("Sign-in stays disabled; install the optional extra: pip install 'tradegate-firewall[saas]'")
             return None
         except Exception as exc:
+            if pinned is not None:
+                raise WorkspaceConfigError(f"Pinned workspace initialisation failed ({type(exc).__name__})") from None
             # Never fall back to an in-memory store; the anonymous app keeps working without sign-in.
             logger.warning("Sign-in stays disabled; database initialisation failed (%s)", type(exc).__name__)
             return None

@@ -242,6 +242,8 @@ docker run --rm -p 127.0.0.1:8790:8790 tradegate
 
 To make a deployment verifiable, build with `--build-arg TRADEGATE_BUILD_REVISION=$(git rev-parse HEAD)`; `/healthz` then reports the package version, that revision and SHA-256 hashes of the served browser assets. Without that variable, a package installed with pip directly from `git+https://github.com/hkedia08/tradegate.git@<full commit SHA>` reports the commit pip recorded; other installs (PyPI wheels, local folders, other repositories) and a malformed `TRADEGATE_BUILD_REVISION` report no revision. From a checkout of the same revision, `python -m tradegate.deploy_check --url <deployment URL> --expect-revision <sha>` issues GET requests only and exits non-zero if the assets, MCP setup-kit tool list, version or revision differ. The manual **Deployment check** GitHub workflow runs the same check.
 
+For Team Workspaces, add `--expect-workspace` (workflow input `expect_workspace`). This also requires `/api/account` to report `enabled: true` and `authenticated: false` to a signed-out request. It does not sign in or verify restored data. Leave it off for the public Space.
+
 <details>
 <summary>Hosting options and Paper Sandbox features</summary>
 
@@ -307,10 +309,11 @@ tradegate ui --host 0.0.0.0 --no-browser --multi-session
 | `SAAS_ENABLED` | Must be exactly `1`. Any other value keeps sign-in off. |
 | `SAAS_OIDC_ISSUER` | HTTPS issuer. HTTP is only accepted for loopback test providers. Compared verbatim: discovery must report exactly the same string (including any trailing slash). Discovery endpoints must be HTTPS unless both the issuer and the endpoint are loopback. |
 | `SAAS_OIDC_CLIENT_ID` / `SAAS_OIDC_CLIENT_SECRET` | TradeGate's own confidential client registration. The token request uses `client_secret_basic`, or `client_secret_post` if that is all the provider advertises; providers offering neither are refused. |
+| `SAAS_EXPECTED_OIDC_ISSUER` / `SAAS_EXPECTED_OIDC_CLIENT_ID` | Optional migration guard. Before moving a workspace database, set both from the original deployment's trusted registration, independently of the new settings. The issuer and client ID must match exactly, including case and trailing slashes. |
 | `SAAS_PUBLIC_ORIGIN` | Must use HTTPS except on loopback development hosts (`localhost`, `*.localhost` such as `http://tradegate.localhost:8790`, `127.0.0.1`). Used for the exact redirect URI and the same-origin check on writes. |
 | `SAAS_DATABASE_URL` | Use `postgresql://…` in hosted deployments. `sqlite:///path` is fine for a single host. In-memory databases are refused. |
 
-If the configuration is partial or invalid, the server logs only the **names** of the problem variables and keeps sign-in disabled. It never falls back to a simulated sign-in or to in-memory storage.
+By default, partial or invalid configuration keeps sign-in disabled. TradeGate never falls back to simulated sign-in or in-memory storage. Setting either expected value (even blank) requires both nonblank values and a valid, enabled sign-in configuration. A mismatch stops UI startup and `tradegate saas` commands before they open the database. The guard reports variable names, not values, and never links accounts by email.
 
 The hosted Paper Sandbox is separate from team records. Sign-in-enabled servers and non-loopback binds automatically isolate each browser with a sliding idle timeout. `--state-dir` is for single-user, loopback-only use without sign-in. A preview or a resting limit order has **zero executed shares** until a paper fill is reported.
 
@@ -342,7 +345,7 @@ Usage counts:
 - They never include symbols, amounts, order details, names or email addresses.
 - Turning usage sharing off or deleting an account removes its linked active days. Unlinked action totals remain.
 
-Operator commands (these read only `SAAS_DATABASE_URL`):
+Operator commands (only `SAAS_DATABASE_URL` is required unless the migration guard is set):
 
 ```bash
 tradegate saas migrate                 # create/upgrade schema (versioned, refuses newer schemas)

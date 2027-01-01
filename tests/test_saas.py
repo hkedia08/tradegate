@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import threading
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from dataclasses import replace
 from http.cookies import SimpleCookie
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -18,7 +21,7 @@ pytest.importorskip("sqlalchemy")
 pytest.importorskip("authlib")
 
 from fake_oidc import FakeOIDCProvider
-from tradegate.saas.config import SaasConfig, load_saas_config
+from tradegate.saas.config import SaasConfig, WorkspaceConfigError, load_saas_config
 from tradegate.saas.errors import OIDCError
 from tradegate.saas.http import SESSION_COOKIE, SaasRouter, SaasService
 from tradegate.saas.oidc import OIDCClient, http_lib
@@ -206,6 +209,132 @@ def test_config_requires_explicit_complete_settings() -> None:
         cfg, problems = load_saas_config({**full, key: bad})
         assert cfg is None and problems
         assert all(bad not in p for p in problems)
+
+
+@pytest.fixture()
+def pinned_env(tmp_path: Path) -> dict[str, str]:
+    return {
+        "SAAS_ENABLED": "1",
+        "SAAS_OIDC_ISSUER": "https://idp.example/tenant/",
+        "SAAS_OIDC_CLIENT_ID": "desk-client",
+        "SAAS_OIDC_CLIENT_SECRET": "fixture-secret",
+        "SAAS_EXPECTED_OIDC_ISSUER": "https://idp.example/tenant/",
+        "SAAS_EXPECTED_OIDC_CLIENT_ID": "desk-client",
+        "SAAS_PUBLIC_ORIGIN": "https://app.example",
+        "SAAS_DATABASE_URL": f"sqlite:///{(tmp_path / 'workspace.db').as_posix()}",
+    }
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("SAAS_EXPECTED_OIDC_ISSUER", None),
+        ("SAAS_EXPECTED_OIDC_CLIENT_ID", None),
+        ("SAAS_EXPECTED_OIDC_ISSUER", ""),
+        ("SAAS_EXPECTED_OIDC_CLIENT_ID", "  "),
+        ("SAAS_OIDC_ISSUER", "https://idp.example/tenant"),
+        ("SAAS_OIDC_CLIENT_ID", "Desk-client"),
+        ("SAAS_OIDC_CLIENT_ID", "desk-client "),
+        ("SAAS_ENABLED", "0"),
+        ("SAAS_OIDC_CLIENT_SECRET", None),
+        ("SAAS_PUBLIC_ORIGIN", "https://app.example:private-port"),
+        ("SAAS_DATABASE_URL", "sqlite:///:memory:"),
+    ],
+)
+def test_workspace_pins_fail_before_opening_database(
+    pinned_env: dict[str, str],
+    key: str,
+    value: str | None,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from tradegate.cli import main
+
+    if value is None:
+        del pinned_env[key]
+    else:
+        pinned_env[key] = value
+    with patch.dict("os.environ", pinned_env, clear=True), patch("tradegate.saas.db.create_db_engine") as open_db:
+        with pytest.raises(WorkspaceConfigError, match=key) as error:
+            SaasService.from_env()
+        assert main(["ui", "--no-browser"]) == 2
+        assert main(["saas", "migrate"]) == 2
+        open_db.assert_not_called()
+    output = capsys.readouterr()
+    assert not output.out and key in output.err
+    diagnostics = f"{error.value}{output.err}{caplog.text}"
+    assert "private-port" not in diagnostics
+    assert all(v not in diagnostics for v in pinned_env.values() if len(v) > 3)
+
+
+def test_workspace_pins_prevent_guest_fallback_and_explicit_override(
+    pinned_env: dict[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from tradegate.cli import main
+
+    assert SaasService.from_env({}) is None
+    assert SaasService.from_env({"SAAS_ENABLED": "1"}) is None
+    with pytest.raises(WorkspaceConfigError):
+        SaasService.from_env({"SAAS_EXPECTED_OIDC_CLIENT_ID": ""})
+    config, problems = load_saas_config(pinned_env)
+    assert config is not None and not problems
+    with patch("tradegate.saas.db.create_db_engine", side_effect=ValueError("private database details")) as open_db:
+        with pytest.raises(WorkspaceConfigError):
+            SaasService.create(replace(config, client_id="different"), env=pinned_env)
+        open_db.assert_not_called()
+        with pytest.raises(WorkspaceConfigError) as error:
+            SaasService.from_env(pinned_env)
+        assert "private database details" not in str(error.value)
+    failure = SQLAlchemyError("private database details")
+    with patch.dict("os.environ", pinned_env, clear=True), patch("tradegate.saas.db.migrate", side_effect=failure):
+        assert main(["saas", "migrate"]) == 2
+    message = capsys.readouterr().err
+    assert "SQLAlchemyError" in message and "private database details" not in message
+
+
+def test_workspace_pins_allow_restored_team_and_audit(pinned_env: dict[str, str], tmp_path: Path) -> None:
+    from test_saas_concurrency import _join, _profile, _user
+    from tradegate.cli import main
+
+    original = {k: v for k, v in pinned_env.items() if not k.startswith("SAAS_EXPECTED_")}
+    with patch.dict("os.environ", {"SAAS_DATABASE_URL": original["SAAS_DATABASE_URL"]}, clear=True):
+        assert main(["saas", "migrate"]) == 0
+    service = SaasService.from_env(original)
+    assert service is not None
+    with closing(service):
+        store = service.store
+        owner, reviewer = (_user(store, role, service.config.issuer) for role in ("owner", "reviewer"))
+        desk = store.create_workspace(owner, {"name": "Desk", "currency": "USD"})
+        wid = desk["workspace"]["id"]
+        owner_id = desk["me"]["membership_id"]
+        reviewer_id = _join(store, owner, reviewer, wid, "reviewer")
+        profile = _profile(store, owner, wid, "allocator")
+        store.set_binding(owner, wid, profile, {"membership_id": owner_id}, bind=True)
+        pid = store.submit_proposal(owner, wid, _proposal(profile))["proposal_id"]
+        store.decide_proposal(reviewer, wid, pid, {"decision": "approve"})
+        audit = store.verify_audit(owner, wid)
+        assert audit["ok"]
+
+    target = tmp_path / "restored.db"
+    with closing(sqlite3.connect(tmp_path / "workspace.db")) as src, closing(sqlite3.connect(target)) as dst:
+        src.backup(dst)
+    pinned_env.update(SAAS_DATABASE_URL=f"sqlite:///{target.as_posix()}", SAAS_PUBLIC_ORIGIN="https://new.example")
+    with patch.dict("os.environ", pinned_env, clear=True):
+        assert main(["saas", "migrate"]) == 0
+    restored = SaasService.from_env(pinned_env)
+    assert restored is not None
+    with closing(restored):
+        for role, previous, mid in (("owner", owner, owner_id), ("reviewer", reviewer, reviewer_id)):
+            principal = _user(restored.store, role, restored.config.issuer)
+            assert principal.user_id == previous.user_id
+            view = restored.store.workspace_detail(principal, wid)
+            assert (view["me"]["role"], view["me"]["membership_id"]) == (role, mid)
+            assert view["profiles"][0]["bound_membership_ids"] == [owner_id]
+            assert view["profiles"][0]["budget_used"] == "2000"
+            assert [(p["id"], p["status"]) for p in view["proposals"]] == [(pid, "approved")]
+            assert restored.store.verify_audit(principal, wid) == audit
 
 
 def test_disabled_by_default_keeps_anonymous_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

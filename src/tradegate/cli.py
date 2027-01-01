@@ -17,6 +17,7 @@ from tradegate.mcp_server import run_mcp_stdio
 from tradegate.presets import PRESET_NAMES, get_preset, write_preset_policy
 from tradegate.proxy import BROKER_PROFILE_NAMES, run_proxy_cli
 from tradegate.risk.audit import verify_audit_log
+from tradegate.saas.config import WorkspaceConfigError, pinned_workspace_config, validate_database_url
 from tradegate.ui import run_ui_server
 
 
@@ -203,24 +204,28 @@ def _cmd_export_preflight(args: argparse.Namespace) -> int:
 
 
 def _cmd_saas(args: argparse.Namespace) -> int:
-    """Operator commands for optional team workspaces. Needs only SAAS_DATABASE_URL (never prints it)."""
-    url = os.environ.get("SAAS_DATABASE_URL", "").strip()
+    """All operator commands migrate the database, so check any identity pins before opening it."""
+    pinned = pinned_workspace_config(os.environ)
+    url = pinned.database_url if pinned is not None else os.environ.get("SAAS_DATABASE_URL", "").strip()
     if not url:
         print("SAAS_DATABASE_URL is not set.", file=sys.stderr)
         return 2
     try:
+        from sqlalchemy.exc import SQLAlchemyError
+
         from tradegate.saas import PRODUCT
-        from tradegate.saas.config import validate_database_url
         from tradegate.saas.db import create_db_engine, migrate
         from tradegate.saas.store import SaasStore
     except ImportError:
         print("Team workspaces need the optional extra: pip install 'tradegate-firewall[saas]'", file=sys.stderr)
         return 2
     try:
-        engine = create_db_engine(validate_database_url(url))
+        url = validate_database_url(url)
     except ValueError as exc:  # validation messages never include the URL
         print(str(exc), file=sys.stderr)
         return 2
+    try:
+        engine = create_db_engine(url)
     except Exception as exc:  # never echo the URL, which may embed credentials
         print(f"Could not open SAAS_DATABASE_URL ({type(exc).__name__}).", file=sys.stderr)
         return 2
@@ -236,6 +241,10 @@ def _cmd_saas(args: argparse.Namespace) -> int:
             result = store.list_feedback(limit=args.limit)
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
+    except SQLAlchemyError as exc:
+        if pinned is None:
+            raise
+        raise WorkspaceConfigError(f"Pinned workspace database operation failed ({type(exc).__name__})") from None
     finally:
         engine.dispose()
 
@@ -385,7 +394,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    return int(args.func(args))
+    try:
+        return int(args.func(args))
+    except WorkspaceConfigError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

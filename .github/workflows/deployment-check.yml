@@ -2,6 +2,7 @@ name: Deployment check
 
 # Read-only: GETs /healthz, the browser assets and /api/mcp-config, then fails if the
 # deployment does not serve this commit's preflight engine, UI and MCP setup kit.
+# Optionally check the signed-out /api/account response for Team Workspaces.
 on:
   workflow_dispatch:
     inputs:
@@ -10,9 +11,13 @@ on:
         required: true
         default: https://hkedia08-tradegate.hf.space
       expect_revision:
-        description: Full git SHA the deployment must report (blank to compare assets only)
+        description: Full git SHA the deployment must report (blank to skip revision matching)
         required: false
         default: ""
+      expect_workspace:
+        description: Require enabled Team Workspace sign-in
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -33,7 +38,9 @@ jobs:
         env:
           DEPLOY_URL: ${{ inputs.url }}
           EXPECT_REVISION: ${{ inputs.expect_revision }}
+          EXPECT_WORKSPACE: ${{ inputs.expect_workspace }}
         run: |
           args=(--url "$DEPLOY_URL")
           if [ -n "$EXPECT_REVISION" ]; then args+=(--expect-revision "$EXPECT_REVISION"); fi
+          if [ "$EXPECT_WORKSPACE" = "true" ]; then args+=(--expect-workspace); fi
           python -m tradegate.deploy_check "${args[@]}"
